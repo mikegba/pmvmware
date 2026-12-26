@@ -100,6 +100,17 @@ def redact_for_wallboard(obj: Any) -> Any:
                         f"breaching entities ({top.get('breach_coverage_pct')}% coverage) share [{top.get('attribute')}]."
                     )
                 out[k] = red_attr
+            elif k == "edges" and isinstance(v, list):
+                out[k] = [
+                    {
+                        "edge_id": f"edge-{idx + 1}",
+                        "cpu_max_core_pct": e.get("cpu_max_core_pct"),
+                        "cpu_avg_core_pct": e.get("cpu_avg_core_pct"),
+                        "mem_used_pct": e.get("mem_used_pct"),
+                    }
+                    for idx, e in enumerate(v)
+                    if isinstance(e, dict)
+                ]
             elif k == "hosts" and isinstance(v, list):
                 out[k] = [
                     {
@@ -220,8 +231,24 @@ class PmvmwareRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/metrics":
-            snap = self.server.hub.get_fleet_summary(window=window)
-            text = format_openmetrics_plane_a(snap, scope=self.server.default_scope)
+            req_scope = (qs.get("scope", [self.server.default_scope])[0] or self.server.default_scope).strip().lower()
+            if req_scope not in ("esx", "cluster", "fleet"):
+                self._send_json(400, {"error": "invalid_scope"})
+                return
+            if req_scope == "esx":
+                host = qs.get("host", [None])[0]
+                if not self._check_target_allowlist(host):
+                    return
+                snap = self.server.hub.get_esx_snapshot(host=host, window=window)
+            elif req_scope == "cluster":
+                cluster = qs.get("cluster", [None])[0]
+                if not self._check_target_allowlist(cluster):
+                    return
+                snap = self.server.hub.get_cluster_snapshot(cluster_id=cluster, window=window)
+            else:
+                snap = self.server.hub.get_fleet_summary(window=window)
+            export_snap = redact_for_wallboard(snap) if wallboard else snap
+            text = format_openmetrics_plane_a(export_snap, scope=req_scope)
             self._send_bytes(200, "text/plain; version=0.0.4; charset=utf-8", text.encode("utf-8"))
             return
 

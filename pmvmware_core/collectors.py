@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+from .archive_replay import ArchiveVmwareSource
 from .attribution import attribute_vmware_cohorts, rank_top_k_culprits
 from .culprit_store import CulpritStore
 from .join_resolver import classify_dark_host, resolve_nsx_to_vsphere, summarize_dark_hosts
@@ -33,6 +34,7 @@ class VmwareTelemetryHub:
         self,
         *,
         mock_source: Optional[MockVmwareSource] = None,
+        archive_source: Optional[ArchiveVmwareSource] = None,
         pmapi_pool: Optional[BoundedPmapiPool] = None,
         culprit_db: Optional[Path] = None,
         posture_out: Optional[Path] = None,
@@ -41,6 +43,7 @@ class VmwareTelemetryHub:
         tick_seconds: int = 20,
     ) -> None:
         self._mock_source = mock_source
+        self._archive_source = archive_source
         self._pmapi_pool = pmapi_pool
         self._culprit_store = CulpritStore(db_path=culprit_db)
         self._posture_out = Path(posture_out) if posture_out else None
@@ -67,6 +70,9 @@ class VmwareTelemetryHub:
         if self._mock_source is not None:
             # Seed initial ticks so default 15m charts render populated on first load
             for _ in range(4):
+                self.poll_once()
+        elif self._archive_source is not None:
+            for _ in range(self._archive_source.seed_ticks):
                 self.poll_once()
 
     def start(self) -> None:
@@ -95,6 +101,8 @@ class VmwareTelemetryHub:
     def poll_once(self) -> Optional[Dict[str, Any]]:
         if self._mock_source is not None:
             raw = self._mock_source.next_tick()
+        elif self._archive_source is not None:
+            raw = self._archive_source.next_tick()
         else:
             raw = self._poll_live_pmapi()
         if raw is None:
@@ -922,8 +930,8 @@ class VmwareTelemetryHub:
                     "culprits": [],
                 }
 
-        # Live PMAPI on-demand 428 fetch when running without mock scenarios
-        if self._mock_source is None and self._pmapi_pool is not None:
+        # Live PMAPI on-demand 428 fetch when running without mock or archive replay
+        if self._mock_source is None and self._archive_source is None and self._pmapi_pool is not None:
             if not self._pmapi_pool._allowlist.is_allowed(host):
                 return {
                     "schema": "pmvmware.drilldown.v1",

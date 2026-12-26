@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Sequence
 
+from .archive_replay import ArchiveVmwareSource
 from .collectors import VmwareTelemetryHub
 from .mock_scenarios import VALID_SCENARIOS, MockVmwareSource
 from .pmapi_client import DEFAULT_PMPROXY_URL
@@ -62,6 +63,18 @@ def build_parser(default_scope: str) -> argparse.ArgumentParser:
         default=None,
         help="Run offline deterministic 20-second cascading replay fixture",
     )
+    parser.add_argument(
+        "--archive-file",
+        type=Path,
+        default=None,
+        help="Path to offline JSONL 20-second replay archive (requires --allow-archive-dir)",
+    )
+    parser.add_argument(
+        "--allow-archive-dir",
+        type=Path,
+        default=None,
+        help="Fail-closed base directory that --archive-file must resolve within (symlinks refused)",
+    )
     parser.add_argument("--tick-seconds", type=int, default=20, help="Polling interval in seconds (default: 20)")
     parser.add_argument("--wallboard", action="store_true", default=False, help="Enable Wallboard RBAC redaction")
     parser.add_argument("--posture-out", type=Path, default=None, help="Atomic Plane C pmdajson output path")
@@ -89,9 +102,27 @@ def _run_scope(default_scope: str, argv: Optional[Sequence[str]] = None) -> int:
     if default_scope == "all":
         active_route = "fleet" if args.serve == "all" else args.serve
 
+    if args.mock_scenario and args.archive_file is not None:
+        parser.error("--mock-scenario and --archive-file are mutually exclusive")
+    if args.archive_file is not None and args.allow_archive_dir is None:
+        parser.error("--archive-file requires --allow-archive-dir (fail-closed path confinement)")
+
+    archive_src: Optional[ArchiveVmwareSource] = None
+    if args.archive_file is not None:
+        try:
+            archive_src = ArchiveVmwareSource(
+                args.archive_file,
+                args.allow_archive_dir,
+                tick_seconds=args.tick_seconds,
+            )
+        except (ValueError, PermissionError, FileNotFoundError) as exc:
+            parser.error(f"invalid archive replay configuration: {exc}")
+
     patterns: List[str] = list(args.allow_host)
     if args.mock_scenario and not patterns and args.inventory_file is None:
         patterns.extend(_MOCK_ALLOWLIST_PATTERNS)
+    elif archive_src is not None and not patterns and args.inventory_file is None:
+        patterns.extend(archive_src.discovered_targets())
 
     if args.inventory_file is not None:
         allowlist = VmwareTargetAllowlist.from_inventory_file(
@@ -109,6 +140,7 @@ def _run_scope(default_scope: str, argv: Optional[Sequence[str]] = None) -> int:
     pool = BoundedPmapiPool(allowlist, pmproxy_url=args.pmproxy_url)
     hub = VmwareTelemetryHub(
         mock_source=mock_src,
+        archive_source=archive_src,
         pmapi_pool=pool,
         culprit_db=args.culprit_db,
         posture_out=args.posture_out,
@@ -134,9 +166,13 @@ def _run_scope(default_scope: str, argv: Optional[Sequence[str]] = None) -> int:
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _handle_signal)
 
+    mode_desc = (
+        f"mock={args.mock_scenario}"
+        if args.mock_scenario
+        else (f"archive={archive_src.archive_path.name}" if archive_src is not None else f"pmproxy={args.pmproxy_url}")
+    )
     print(
-        f"pmvmware ({active_route}) listening on http://{args.bind}:{args.port}/{active_route}"
-        + (f" [mock={args.mock_scenario}]" if args.mock_scenario else f" [pmproxy={args.pmproxy_url}]"),
+        f"pmvmware ({active_route}) listening on http://{args.bind}:{args.port}/{active_route} [{mode_desc}]",
         flush=True,
     )
     try:

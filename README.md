@@ -19,6 +19,11 @@ python -m pmvmware_core --serve cluster --port 8782 --mock-scenario vsan_congest
 
 # Multi-cluster + NSX Edge single-core DPDK pinning
 python -m pmvmware_core --serve fleet --port 8783 --mock-scenario nsx_dpdk_pin
+
+# Offline deterministic JSONL 20-second archive replay (fail-closed directory gate)
+python -m pmvmware_core --serve fleet --port 8783 \
+  --allow-archive-dir /var/lib/pmvmware/archives \
+  --archive-file /var/lib/pmvmware/archives/incident.jsonl
 ```
 
-See [INSTALL.md](./INSTALL.md) for clean-clone installation, `pmproxy` wiring, allowlist manifests, and OS service packaging.
+See [INSTALL.md](./INSTALL.md) for clean-clone installation, `pmproxy` wiring, allowlist manifests, archive replay rules, and OS service packaging.

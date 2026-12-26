@@ -53,11 +53,26 @@ python -m pmvmware_core --serve fleet --port 8783 \
   --posture-out /var/lib/pcp/pmdas/json/pmhost_posture.json
 ```
 
-## 4. Wallboard Safe Mode & RBAC
+## 4. Offline Archive Replay & Scoped `/metrics`
 
-Set `PMVMWARE_WALLBOARD=1` (or pass `--wallboard`) to redact hostnames, VM names, datastores, and KEV-host mappings from all responses. Set `PMVMWARE_RBAC_TOKEN` to require a constant-time bearer token (`Authorization: Bearer <token>`) to view unredacted identifiers.
+To replay a recorded 20-second JSONL telemetry archive offline, both `--archive-file` and `--allow-archive-dir` are required (fail-closed):
 
-## 5. Service Wrappers
+```bash
+python -m pmvmware_core --serve fleet --port 8783 \
+  --allow-archive-dir /var/lib/pmvmware/archives \
+  --archive-file /var/lib/pmvmware/archives/incident.jsonl
+```
+
+Security invariants enforced on archive replay:
+*   `--archive-file` without `--allow-archive-dir` is refused at startup.
+*   Archive paths are resolved via `Path.resolve().is_relative_to()` and opened with `O_NOFOLLOW`; directory traversal (`..`), symlinks (file, parent, or base directory), non-regular files, and files exceeding `16 MiB` or `4,320` ticks are rejected.
+*   Plane A `/metrics` automatically matches the active server scope (`pmesx` emits `pmvmware_proxy_psi_pct{...,source="MODELLED"}`, `pmvmcluster` emits per-cluster HA/Dark-Host metrics, and `pmvmfleet` emits estate-wide metrics; optional `?scope=esx|cluster|fleet` obeys allowlist and Wallboard redaction).
+
+## 5. Wallboard Safe Mode & RBAC
+
+Set `PMVMWARE_WALLBOARD=1` (or pass `--wallboard`) to redact hostnames, VM names, datastores, NSX edge IDs, and KEV-host mappings from all responses (including `/metrics`). Set `PMVMWARE_RBAC_TOKEN` to require a constant-time bearer token (`Authorization: Bearer <token>`) to view unredacted identifiers.
+
+## 6. Service Wrappers
 
 *   **Linux (`systemd`):** [packaging/pmvmware.service](./packaging/pmvmware.service)
 *   **Windows (PowerShell):** [packaging/run-pmvmware.ps1](./packaging/run-pmvmware.ps1)
