@@ -22,8 +22,32 @@ python -m pmvmware_core --serve fleet --port 8783 --mock-scenario nsx_dpdk_pin
 
 # Offline deterministic JSONL 20-second archive replay (fail-closed directory gate)
 python -m pmvmware_core --serve fleet --port 8783 \
-  --allow-archive-dir /var/lib/pmvmware/archives \
-  --archive-file /var/lib/pmvmware/archives/incident.jsonl
+  --allow-archive-dir fixtures/archives \
+  --archive-file fixtures/archives/enterprise_multi_fault.jsonl
 ```
 
-See [INSTALL.md](./INSTALL.md) for clean-clone installation, `pmproxy` wiring, allowlist manifests, archive replay rules, and OS service packaging.
+## Live PMAPI Simulation Stack (Pre-Non-Prod Development)
+
+Run the standalone Mock `pmproxy` simulator (`2 vCenters`, `5 clusters`, `40 ESXi hosts`, `200 VMs`, `80 LUNs`, `5 NSX Edges`, mixed build/KEV posture drift, and live fault injection) on `:44323` and point `pmvmware` at it over real HTTP PMAPI:
+
+```bash
+# Terminal 1: Start Mock pmproxy PMAPI simulator (domains 428/429/430 + /sim/* fault API)
+python -m pmvmware_core.mock_pmproxy --port 44323 --tick-seconds 10
+
+# Terminal 2: Start pmvmware in live PMAPI mode against the simulator
+python -m pmvmware_core --serve fleet --port 8783 \
+  --pmproxy-url http://127.0.0.1:44323 \
+  --inventory-file fixtures/sim_inventory.json \
+  --tick-seconds 10
+```
+
+Inject or clear faults live without restarting `pmvmware`:
+
+```bash
+# Inject vSAN congestion on PowerEdge R760 hosts or NSX Edge DPDK core pinning
+curl -X POST http://127.0.0.1:44323/sim/fault -H "Content-Type: application/json" \
+  -d '{"fault":"vsan_congestion","target":"cl-edc-vsan-01","sku":"PowerEdge R760"}'
+curl -X POST http://127.0.0.1:44323/sim/fault/clear -H "Content-Type: application/json" -d '{}'
+```
+
+See [INSTALL.md](./INSTALL.md) for clean-clone installation, `pmproxy` wiring, simulator fault catalog, allowlist manifests, archive replay rules, and OS service packaging.

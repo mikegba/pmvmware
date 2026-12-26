@@ -207,6 +207,9 @@ class PmapiClient:
                 raw = resp.read(16 * 1024 * 1024)
             parsed = json.loads(raw.decode("utf-8"))
             return parsed if isinstance(parsed, dict) else None
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return None
         except (urllib.error.URLError, TimeoutError, ValueError, OSError):
             return None
 

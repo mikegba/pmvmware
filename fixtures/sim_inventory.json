@@ -1,0 +1,661 @@
+{
+  "schema": "pmfleet.inventory.v1",
+  "description": "Simulated enterprise VMware + NSX estate (2 vCenters, 5 clusters, 40 ESXi hosts, 200 VMs)",
+  "targets": [
+    {
+      "pmcd_host": "vc-prod-01.corp.local",
+      "role": "vcenter",
+      "tags": {
+        "vcenter_id": "vc-prod-01.corp.local"
+      },
+      "children": [
+        {
+          "role": "cluster",
+          "tags": {
+            "vcenter_id": "vc-prod-01.corp.local",
+            "cluster_id": "cl-m2-core-01",
+            "site": "M2",
+            "datastore_id": "ds-m2-pure-nvme-01",
+            "nsx_edge": "edge-m2-01"
+          },
+          "children": [
+            {
+              "pmcd_host": "esxi-m2-01.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-core-01",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-01",
+                "nsx_tn_id": "tn-esxi-m2-01",
+                "nsx_edge": "edge-m2-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-02.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-core-01",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-01",
+                "nsx_tn_id": "tn-esxi-m2-02",
+                "nsx_edge": "edge-m2-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-03.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-core-01",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-01",
+                "nsx_tn_id": "tn-esxi-m2-03",
+                "nsx_edge": "edge-m2-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-04.prod.local",
+              "role": "esxi",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-core-01",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-01",
+                "nsx_tn_id": "tn-esxi-m2-04",
+                "nsx_edge": "edge-m2-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-05.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-core-01",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-01",
+                "nsx_tn_id": "tn-esxi-m2-05",
+                "nsx_edge": "edge-m2-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "ProLiant DL380 Gen11",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-06.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-core-01",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-01",
+                "nsx_tn_id": "tn-esxi-m2-06",
+                "nsx_edge": "edge-m2-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "ProLiant DL380 Gen11",
+                "esxi_build": "23794027"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-07.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-core-01",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-01",
+                "nsx_tn_id": "tn-esxi-m2-07",
+                "nsx_edge": "edge-m2-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "ProLiant DL380 Gen11",
+                "esxi_build": "23794027"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-08.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-core-01",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-01",
+                "nsx_tn_id": "tn-esxi-m2-08",
+                "nsx_edge": "edge-m2-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "ProLiant DL380 Gen11",
+                "esxi_build": "23794027"
+              }
+            }
+          ]
+        },
+        {
+          "role": "cluster",
+          "tags": {
+            "vcenter_id": "vc-prod-01.corp.local",
+            "cluster_id": "cl-m2-app-02",
+            "site": "M2",
+            "datastore_id": "ds-m2-pure-nvme-02",
+            "nsx_edge": "edge-m2-02"
+          },
+          "children": [
+            {
+              "pmcd_host": "esxi-m2-09.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-app-02",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-02",
+                "nsx_tn_id": "tn-esxi-m2-09",
+                "nsx_edge": "edge-m2-02",
+                "uplink": "vmnic0",
+                "hardware_sku": "UCS C240 M7",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-10.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-app-02",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-02",
+                "nsx_tn_id": "tn-esxi-m2-10",
+                "nsx_edge": "edge-m2-02",
+                "uplink": "vmnic1",
+                "hardware_sku": "UCS C240 M7",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-11.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-app-02",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-02",
+                "nsx_tn_id": "tn-esxi-m2-11",
+                "nsx_edge": "edge-m2-02",
+                "uplink": "vmnic0",
+                "hardware_sku": "UCS C240 M7",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-12.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-app-02",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-02",
+                "nsx_tn_id": "tn-esxi-m2-12",
+                "nsx_edge": "edge-m2-02",
+                "uplink": "vmnic1",
+                "hardware_sku": "UCS C240 M7",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-13.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-app-02",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-02",
+                "nsx_tn_id": "tn-esxi-m2-13",
+                "nsx_edge": "edge-m2-02",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R660",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-14.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-app-02",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-02",
+                "nsx_tn_id": "tn-esxi-m2-14",
+                "nsx_edge": "edge-m2-02",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R660",
+                "esxi_build": "23794027"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-15.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-app-02",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-02",
+                "nsx_tn_id": "tn-esxi-m2-15",
+                "nsx_edge": "edge-m2-02",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R660",
+                "esxi_build": "23794027"
+              }
+            },
+            {
+              "pmcd_host": "esxi-m2-16.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-m2-app-02",
+                "site": "M2",
+                "datastore_id": "ds-m2-pure-nvme-02",
+                "nsx_tn_id": "tn-esxi-m2-16",
+                "nsx_edge": "edge-m2-02",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R660",
+                "esxi_build": "23794027"
+              }
+            }
+          ]
+        },
+        {
+          "role": "cluster",
+          "tags": {
+            "vcenter_id": "vc-prod-01.corp.local",
+            "cluster_id": "cl-edc-vsan-01",
+            "site": "EDC",
+            "datastore_id": "ds-edc-vsan-01",
+            "nsx_edge": "edge-edc-01"
+          },
+          "children": [
+            {
+              "pmcd_host": "esxi-edc-01.prod.local",
+              "role": "esxi",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-vsan-01",
+                "site": "EDC",
+                "datastore_id": "ds-edc-vsan-01",
+                "nsx_tn_id": "tn-esxi-edc-01",
+                "nsx_edge": "edge-edc-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-02.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-vsan-01",
+                "site": "EDC",
+                "datastore_id": "ds-edc-vsan-01",
+                "nsx_tn_id": "tn-esxi-edc-02",
+                "nsx_edge": "edge-edc-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-03.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-vsan-01",
+                "site": "EDC",
+                "datastore_id": "ds-edc-vsan-01",
+                "nsx_tn_id": "tn-esxi-edc-03",
+                "nsx_edge": "edge-edc-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-04.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-vsan-01",
+                "site": "EDC",
+                "datastore_id": "ds-edc-vsan-01",
+                "nsx_tn_id": "tn-esxi-edc-04",
+                "nsx_edge": "edge-edc-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-05.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-vsan-01",
+                "site": "EDC",
+                "datastore_id": "ds-edc-vsan-01",
+                "nsx_tn_id": "tn-esxi-edc-05",
+                "nsx_edge": "edge-edc-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "ProLiant DL380 Gen11",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-06.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-vsan-01",
+                "site": "EDC",
+                "datastore_id": "ds-edc-vsan-01",
+                "nsx_tn_id": "tn-esxi-edc-06",
+                "nsx_edge": "edge-edc-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "ProLiant DL380 Gen11",
+                "esxi_build": "23794027"
+              }
+            }
+          ]
+        },
+        {
+          "role": "cluster",
+          "tags": {
+            "vcenter_id": "vc-prod-01.corp.local",
+            "cluster_id": "cl-edc-db-02",
+            "site": "EDC",
+            "datastore_id": "ds-edc-pstore-01",
+            "nsx_edge": "edge-edc-02"
+          },
+          "children": [
+            {
+              "pmcd_host": "esxi-edc-09.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-db-02",
+                "site": "EDC",
+                "datastore_id": "ds-edc-pstore-01",
+                "nsx_tn_id": "tn-esxi-edc-09",
+                "nsx_edge": "edge-edc-02",
+                "uplink": "vmnic0",
+                "hardware_sku": "UCS C240 M7",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-10.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-db-02",
+                "site": "EDC",
+                "datastore_id": "ds-edc-pstore-01",
+                "nsx_tn_id": "tn-esxi-edc-10",
+                "nsx_edge": "edge-edc-02",
+                "uplink": "vmnic1",
+                "hardware_sku": "UCS C240 M7",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-11.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-db-02",
+                "site": "EDC",
+                "datastore_id": "ds-edc-pstore-01",
+                "nsx_tn_id": "tn-esxi-edc-11",
+                "nsx_edge": "edge-edc-02",
+                "uplink": "vmnic0",
+                "hardware_sku": "UCS C240 M7",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-12.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-db-02",
+                "site": "EDC",
+                "datastore_id": "ds-edc-pstore-01",
+                "nsx_tn_id": "tn-esxi-edc-12",
+                "nsx_edge": "edge-edc-02",
+                "uplink": "vmnic1",
+                "hardware_sku": "UCS C240 M7",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-13.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-db-02",
+                "site": "EDC",
+                "datastore_id": "ds-edc-pstore-01",
+                "nsx_tn_id": "tn-esxi-edc-13",
+                "nsx_edge": "edge-edc-02",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-14.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-db-02",
+                "site": "EDC",
+                "datastore_id": "ds-edc-pstore-01",
+                "nsx_tn_id": "tn-esxi-edc-14",
+                "nsx_edge": "edge-edc-02",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "23305546"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-15.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-db-02",
+                "site": "EDC",
+                "datastore_id": "ds-edc-pstore-01",
+                "nsx_tn_id": "tn-esxi-edc-15",
+                "nsx_edge": "edge-edc-02",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "23305546"
+              }
+            },
+            {
+              "pmcd_host": "esxi-edc-16.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-01.corp.local",
+                "cluster_id": "cl-edc-db-02",
+                "site": "EDC",
+                "datastore_id": "ds-edc-pstore-01",
+                "nsx_tn_id": "tn-esxi-edc-16",
+                "nsx_edge": "edge-edc-02",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "23305546"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pmcd_host": "vc-prod-02.corp.local",
+      "role": "vcenter",
+      "tags": {
+        "vcenter_id": "vc-prod-02.corp.local"
+      },
+      "children": [
+        {
+          "role": "cluster",
+          "tags": {
+            "vcenter_id": "vc-prod-02.corp.local",
+            "cluster_id": "cl-gcve-dr-01",
+            "site": "GCVE",
+            "datastore_id": "ds-gcve-vsan-01",
+            "nsx_edge": "edge-gcve-01"
+          },
+          "children": [
+            {
+              "pmcd_host": "esxi-gcve-01.prod.local",
+              "role": "esxi",
+              "tags": {
+                "vcenter_id": "vc-prod-02.corp.local",
+                "cluster_id": "cl-gcve-dr-01",
+                "site": "GCVE",
+                "datastore_id": "ds-gcve-vsan-01",
+                "nsx_tn_id": "tn-esxi-gcve-01",
+                "nsx_edge": "edge-gcve-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-gcve-02.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-02.corp.local",
+                "cluster_id": "cl-gcve-dr-01",
+                "site": "GCVE",
+                "datastore_id": "ds-gcve-vsan-01",
+                "nsx_tn_id": "tn-esxi-gcve-02",
+                "nsx_edge": "edge-gcve-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-gcve-03.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-02.corp.local",
+                "cluster_id": "cl-gcve-dr-01",
+                "site": "GCVE",
+                "datastore_id": "ds-gcve-vsan-01",
+                "nsx_tn_id": "tn-esxi-gcve-03",
+                "nsx_edge": "edge-gcve-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-gcve-04.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-02.corp.local",
+                "cluster_id": "cl-gcve-dr-01",
+                "site": "GCVE",
+                "datastore_id": "ds-gcve-vsan-01",
+                "nsx_tn_id": "tn-esxi-gcve-04",
+                "nsx_edge": "edge-gcve-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R760",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-gcve-05.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-02.corp.local",
+                "cluster_id": "cl-gcve-dr-01",
+                "site": "GCVE",
+                "datastore_id": "ds-gcve-vsan-01",
+                "nsx_tn_id": "tn-esxi-gcve-05",
+                "nsx_edge": "edge-gcve-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R660",
+                "esxi_build": "24280767"
+              }
+            },
+            {
+              "pmcd_host": "esxi-gcve-06.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-02.corp.local",
+                "cluster_id": "cl-gcve-dr-01",
+                "site": "GCVE",
+                "datastore_id": "ds-gcve-vsan-01",
+                "nsx_tn_id": "tn-esxi-gcve-06",
+                "nsx_edge": "edge-gcve-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R660",
+                "esxi_build": "23794027"
+              }
+            },
+            {
+              "pmcd_host": "esxi-gcve-07.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-02.corp.local",
+                "cluster_id": "cl-gcve-dr-01",
+                "site": "GCVE",
+                "datastore_id": "ds-gcve-vsan-01",
+                "nsx_tn_id": "tn-esxi-gcve-07",
+                "nsx_edge": "edge-gcve-01",
+                "uplink": "vmnic0",
+                "hardware_sku": "PowerEdge R660",
+                "esxi_build": "21424296"
+              }
+            },
+            {
+              "pmcd_host": "esxi-gcve-08.prod.local",
+              "role": "esxi_ondemand",
+              "tags": {
+                "vcenter_id": "vc-prod-02.corp.local",
+                "cluster_id": "cl-gcve-dr-01",
+                "site": "GCVE",
+                "datastore_id": "ds-gcve-vsan-01",
+                "nsx_tn_id": "tn-esxi-gcve-08",
+                "nsx_edge": "edge-gcve-01",
+                "uplink": "vmnic1",
+                "hardware_sku": "PowerEdge R660",
+                "esxi_build": "21424296"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pmcd_host": "nsx-mgr-01.corp.local",
+      "role": "nsx",
+      "tags": {
+        "nsx_manager": "nsx-mgr-01.corp.local"
+      }
+    }
+  ]
+}

@@ -92,6 +92,11 @@ class VmwareTelemetryHub:
         self._culprit_store.close()
 
     def _run_loop(self) -> None:
+        if self._latest_raw is None:
+            try:
+                self.poll_once()
+            except Exception:
+                pass
         while not self._stop_event.wait(timeout=self._tick_seconds):
             try:
                 self.poll_once()
@@ -127,12 +132,23 @@ class VmwareTelemetryHub:
         if vc.get("nextgen_vmware_vcenter.api.responding") is None:
             return
         im = self._inst_map
-        raw["vcenter_responding"] = int(vc["nextgen_vmware_vcenter.api.responding"] or 0)
-        raw["vcenter_poll_latency_sec"] = float(vc.get("nextgen_vmware_vcenter.poll.latency_sec") or 0.0)
-        raw["vcenter_snapshot_age_sec"] = float(vc.get("nextgen_vmware_vcenter.poll.snapshot_age_sec") or 0.0)
-        raw["host_perf_shed"] = bool(vc.get("nextgen_vmware_vcenter.poll.host_perf_shed"))
-        raw["cert_expiry_days"] = vc.get("nextgen_vmware_vcenter.posture.cert_expiry_days")
-        raw["active_alarms_red"] = int(vc.get("nextgen_vmware_vcenter.posture.active_alarms_red") or 0)
+        vc_resp = int(vc["nextgen_vmware_vcenter.api.responding"] or 0)
+        vc_lat = float(vc.get("nextgen_vmware_vcenter.poll.latency_sec") or 0.0)
+        vc_age = float(vc.get("nextgen_vmware_vcenter.poll.snapshot_age_sec") or 0.0)
+        vc_shed = bool(vc.get("nextgen_vmware_vcenter.poll.host_perf_shed"))
+        vc_cert = vc.get("nextgen_vmware_vcenter.posture.cert_expiry_days")
+        vc_alarms = int(vc.get("nextgen_vmware_vcenter.posture.active_alarms_red") or 0)
+
+        first_vc = not bool(raw.get("_vcenter_hydrated"))
+        raw["_vcenter_hydrated"] = True
+        raw["vcenter_responding"] = vc_resp if first_vc else min(int(raw["vcenter_responding"]), vc_resp)
+        raw["vcenter_poll_latency_sec"] = vc_lat if first_vc else max(float(raw["vcenter_poll_latency_sec"]), vc_lat)
+        raw["vcenter_snapshot_age_sec"] = vc_age if first_vc else max(float(raw["vcenter_snapshot_age_sec"]), vc_age)
+        raw["host_perf_shed"] = vc_shed if first_vc else (bool(raw["host_perf_shed"]) or vc_shed)
+        if vc_cert is not None:
+            prev_cert = raw.get("cert_expiry_days")
+            raw["cert_expiry_days"] = int(vc_cert) if prev_cert is None else min(int(prev_cert), int(vc_cert))
+        raw["active_alarms_red"] = vc_alarms if first_vc else (int(raw["active_alarms_red"]) + vc_alarms)
 
         h_cpu = im(vc.get("nextgen_vmware_vcenter.host.cpu.usage_percent"))
         h_ready = im(vc.get("nextgen_vmware_vcenter.host.cpu.ready_pct"))
@@ -179,9 +195,9 @@ class VmwareTelemetryHub:
                     "lockdown_mode": False,
                     "ssh_enabled": False,
                     "ha_fdm_state": int(h_fdm.get(h_inst) or 0),
-                    "snapshot_age_sec": raw["vcenter_snapshot_age_sec"],
+                    "snapshot_age_sec": vc_age,
                     "poll_consecutive_failures": int(vc.get("nextgen_vmware_vcenter.poll.consecutive_failures") or 0),
-                    "host_perf_shed": raw["host_perf_shed"],
+                    "host_perf_shed": vc_shed,
                     "cpu_usage_pct": h_cpu.get(h_inst),
                     "cpu_ready_pct": h_ready.get(h_inst),
                     "cpu_costop_pct": h_costop.get(h_inst),
@@ -229,23 +245,34 @@ class VmwareTelemetryHub:
         ds_acc = im(vc.get("nextgen_vmware_vcenter.datastore.accessible"))
         ds_cap = im(vc.get("nextgen_vmware_vcenter.datastore.capacity_bytes"))
         ds_free = im(vc.get("nextgen_vmware_vcenter.datastore.free_bytes"))
+        ds_cluster_map: Dict[str, str] = {}
+        for h in raw["hosts"]:
+            h_ds = str(h.get("datastore_id") or "")
+            h_cl_id = str(h.get("cluster_id") or "")
+            if h_ds and h_cl_id and h_ds not in ds_cluster_map:
+                ds_cluster_map[h_ds] = h_cl_id
         for dsid in sorted(set(ds_acc.keys()) | set(ds_cap.keys())):
             if dsid in seen_ds_ids:
                 continue
             seen_ds_ids.add(dsid)
             cap = int(ds_cap.get(dsid) or 0)
             free = int(ds_free.get(dsid) or 0)
+            acc = int(ds_acc.get(dsid) if ds_acc.get(dsid) is not None else 1)
             raw["datastores"].append(
                 {
                     "datastore_id": dsid,
-                    "cluster_id": tags.get("cluster_id", "default"),
+                    "cluster_id": ds_cluster_map.get(dsid) or tags.get("cluster_id", "default"),
                     "type": "shared",
-                    "accessible": int(ds_acc.get(dsid) if ds_acc.get(dsid) is not None else 1),
+                    "accessible": acc,
                     "capacity_bytes": cap,
                     "free_bytes": free,
                     "free_pct": round(free / cap * 100.0, 2) if cap > 0 else 100.0,
                 }
             )
+            if acc == 0:
+                for h in raw["hosts"]:
+                    if str(h.get("datastore_id") or "") == dsid:
+                        h["datastore_accessible"] = 0
 
     def _hydrate_nsx_metrics(
         self,
@@ -413,6 +440,14 @@ class VmwareTelemetryHub:
             (max(l["gavg_read_ms"], l["gavg_write_ms"]) for l in active_luns),
             default=None,
         )
+        if apd_luns:
+            apd_gavg = max(
+                (max(l["gavg_read_ms"], l["gavg_write_ms"]) for l in apd_luns),
+                default=100.0,
+            )
+            worst_gavg = max(worst_gavg or 0.0, apd_gavg if apd_gavg > 0.0 else 100.0)
+        ds_avail_map = im(esx_m.get("nextgen_vmware_esxi.storage.datastore.availability_state"))
+        ds_inaccessible = any(int(v or 0) >= 1 for v in ds_avail_map.values())
         total_iops = sum(l["read_iops"] + l["write_iops"] for l in luns) if luns else None
         net_drops = sum(n["dropped_rx"] + n["dropped_tx"] for n in nics)
         uplink_down = any(n["link_up"] == 0 for n in nics)
@@ -432,6 +467,7 @@ class VmwareTelemetryHub:
             "storage_total_iops": total_iops,
             "paths_active": 0 if apd_luns else (min((l["paths_active"] for l in luns), default=1)),
             "paths_dead": max((l["paths_dead"] for l in luns), default=0),
+            "datastore_accessible": 0 if (ds_inaccessible or apd_luns) else 1,
             "active_uplink_down": uplink_down,
             "net_drops_per_sec": net_drops,
             "pcpu_utilization": [float(v) for _, v in sorted(pcpu_map.items())],
