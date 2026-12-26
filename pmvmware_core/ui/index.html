@@ -27,15 +27,23 @@
           <option value="24h">24h</option>
         </select>
       </label>
-      <button id="wallboard-btn" type="button">Wallboard (w)</button>
+      <button id="wallboard-btn" type="button" aria-pressed="false">Wallboard (w)</button>
       <button id="inspector-btn" type="button">PCP -T Inspector (?)</button>
     </div>
   </header>
 
   <main class="grid-9band">
     <section id="band-1" class="band band-wide" tabindex="0">
-      <div class="band-head"><h2>Band 1 · Verdict &amp; 20s Good-Minute SLO</h2><span id="verdict-pill" class="pill">LOADING</span></div>
+      <div class="band-head">
+        <h2>Band 1 · Verdict &amp; 20s Good-Minute SLO</h2>
+        <div class="head-right">
+          <span id="breach-summary" class="breach-summary"></span>
+          <span id="verdict-pill" class="pill">LOADING</span>
+        </div>
+      </div>
       <div id="slo-metrics" class="kv-row"></div>
+      <div id="slo-strip" class="svg-wrap" aria-label="20-second Good-Minute SLO strip"></div>
+      <div id="dark-host-bar" class="svg-wrap" aria-label="Dark-Host coverage bar"></div>
       <div id="dark-host-strip" class="dark-strip"></div>
       <div id="control-badges" class="badge-row"></div>
     </section>
@@ -62,6 +70,7 @@
 
     <section id="band-6" class="band band-wide" tabindex="0">
       <div class="band-head"><h2>Band 6 · Cohort Attribution &amp; Top-K Culprits</h2></div>
+      <div id="slice-bar" class="slice-bar hidden" aria-label="Fleet cohort slice filters"></div>
       <div id="attribution-box" class="panel-body"></div>
       <div id="culprits-table" class="panel-body"></div>
       <div id="drilldown-drawer" class="drawer hidden"></div>
@@ -80,9 +89,9 @@
     <section id="band-9" class="band" tabindex="0">
       <div class="band-head"><h2>Band 9 · PCP -T Inspector &amp; Envelopes</h2></div>
       <div id="export-panel" class="panel-body">
-        <a href="/metrics" target="_blank">Plane A OpenMetrics (/metrics)</a> ·
-        <a href="/api/fleet/summary" target="_blank">Federation JSON (/api/fleet/summary)</a> ·
-        <a href="/api/vmware/posture" target="_blank">Plane C Posture (/api/vmware/posture)</a>
+        <a href="/metrics" target="_blank" rel="noopener noreferrer">Plane A OpenMetrics (/metrics)</a> ·
+        <a href="/api/fleet/summary" target="_blank" rel="noopener noreferrer">Federation JSON (/api/fleet/summary)</a> ·
+        <a href="/api/vmware/posture" target="_blank" rel="noopener noreferrer">Plane C Posture (/api/vmware/posture)</a>
       </div>
     </section>
   </main>

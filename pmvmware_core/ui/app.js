@@ -4,6 +4,21 @@
   const params = new URLSearchParams(window.location.search);
   let wallboard = params.get("mode") === "wallboard";
 
+  const ALLOWED_SLICE_DIMS = ["cluster_id", "hardware_sku", "esxi_build", "nsx_edge", "site", "vcenter_id"];
+  const DARK_BUCKET_ORDER = [
+    "reporting",
+    "lockdown_limited",
+    "maintenance",
+    "disconnected",
+    "not_responding",
+    "stale_pmda",
+  ];
+  const activeFilters = {};
+  ALLOWED_SLICE_DIMS.forEach((dim) => {
+    const val = params.get(dim);
+    if (val) activeFilters[dim] = val;
+  });
+
   const scopeNames = { esx: "pmesx", cluster: "pmvmcluster", fleet: "pmvmfleet" };
   document.getElementById("scope-title").textContent = scopeNames[scope];
   document.querySelectorAll(".scope-nav a").forEach((a) => {
@@ -11,6 +26,7 @@
   });
 
   const winSelect = document.getElementById("window-select");
+  const wallboardBtn = document.getElementById("wallboard-btn");
   const modal = document.getElementById("inspector-modal");
 
   function esc(v) {
@@ -22,10 +38,278 @@
       .replaceAll("'", "&#39;");
   }
 
-  function ribbonHtml(label, r) {
-    if (!r || r.p50 == null) return `<div>${esc(label)}: <em>UNKNOWN</em></div>`;
-    const ov = r.overflow ? '<span class="tag-overflow">OVERFLOW</span>' : "";
-    return `<div><strong>${esc(label)}</strong> (axis 0..${esc(r.axis_max)}): P50=${esc(r.p50)} · P95=${esc(r.p95)} · P99=${esc(r.p99)} · Max=${esc(r.max)}${ov}</div>`;
+  function num(v, fallback) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  let refreshSeq = 0;
+  let activeAbort = null;
+
+  function syncWallboardBtn() {
+    wallboardBtn.classList.toggle("btn-active", wallboard);
+    wallboardBtn.setAttribute("aria-pressed", wallboard ? "true" : "false");
+  }
+
+  function toggleWallboard() {
+    wallboard = !wallboard;
+    if (wallboard) {
+      Object.keys(activeFilters).forEach((k) => delete activeFilters[k]);
+      params.delete("host");
+      params.delete("nsx_edge");
+      const drawer = document.getElementById("drilldown-drawer");
+      drawer.classList.add("hidden");
+      drawer.innerHTML = "";
+      history.replaceState({}, "", `${window.location.pathname}?mode=wallboard`);
+    } else {
+      history.replaceState({}, "", window.location.pathname);
+    }
+    refresh();
+  }
+
+  function renderSloStripSvg(series) {
+    if (!Array.isArray(series) || series.length === 0) {
+      return '<div class="svg-caption"><span>No 20s SLO intervals yet</span></div>';
+    }
+    const W = 720;
+    const H = 22;
+    const n = series.length;
+    const gap = n > 60 ? 1 : 2;
+    const barW = Math.max(2, (W - gap * (n - 1)) / n);
+    const rects = series
+      .map((pt, idx) => {
+        const st = pt.state === "good" || pt.state === "bad" ? pt.state : "unknown";
+        const x = (idx * (barW + gap)).toFixed(1);
+        const tsLabel = pt.bucket_ts ? new Date(pt.bucket_ts * 1000).toISOString().slice(11, 19) + "Z" : `#${idx + 1}`;
+        return `<rect x="${x}" y="2" width="${barW.toFixed(1)}" height="${H - 4}" rx="1" class="slo-tick-${st}"><title>${esc(tsLabel)}: ${esc(st.toUpperCase())}</title></rect>`;
+      })
+      .join("");
+    return `<svg class="viz-svg viz-svg-strip" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="20-second SLO tick history">${rects}</svg><div class="svg-caption"><span>20s Good-Minute ticks (${n} intervals)</span><span>Green=Good · Red=Bad · Gray=Unknown gap</span></div>`;
+  }
+
+  function renderDarkHostBarSvg(dh) {
+    if (!dh || typeof dh !== "object") return "";
+    const total = DARK_BUCKET_ORDER.reduce((acc, k) => acc + Math.max(0, num(dh[k], 0)), 0);
+    const W = 720;
+    const H = 14;
+    if (total <= 0) {
+      return `<svg class="viz-svg viz-svg-bar" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="No hosts in scope"><rect x="0" y="0" width="${W}" height="${H}" class="dh-empty" /></svg>`;
+    }
+    let cursor = 0;
+    const segs = [];
+    DARK_BUCKET_ORDER.forEach((bucket) => {
+      const cnt = Math.max(0, num(dh[bucket], 0));
+      if (cnt <= 0) return;
+      const w = (cnt / total) * W;
+      segs.push(
+        `<rect x="${cursor.toFixed(1)}" y="0" width="${w.toFixed(1)}" height="${H}" class="dh-${bucket}"><title>${esc(bucket)}: ${cnt}/${total}</title></rect>`
+      );
+      cursor += w;
+    });
+    return `<svg class="viz-svg viz-svg-bar" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Dark-Host coverage distribution">${segs.join("")}</svg>`;
+  }
+
+  function renderSparklineSvg(series, field, axisMax, warnThreshold) {
+    const safeAxis = Math.max(1, num(axisMax, 100));
+    const W = 360;
+    const H = 68;
+    const padL = 28;
+    const padR = 8;
+    const padT = 8;
+    const padB = 14;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const pts = Array.isArray(series) ? series : [];
+    const n = Math.max(1, pts.length);
+    const yFor = (val) => {
+      const clamped = Math.max(0, Math.min(safeAxis, val));
+      return padT + plotH - (clamped / safeAxis) * plotH;
+    };
+
+    const yThresh = yFor(warnThreshold).toFixed(1);
+    const segments = [];
+    let curSeg = [];
+    const gapRects = [];
+    let lastPt = null;
+    let hasOverflow = false;
+
+    pts.forEach((pt, idx) => {
+      const x = n === 1 ? padL + plotW / 2 : padL + (idx / (n - 1)) * plotW;
+      const rawVal = pt[field];
+      if (rawVal == null || !Number.isFinite(Number(rawVal))) {
+        if (curSeg.length > 0) {
+          segments.push(curSeg);
+          curSeg = [];
+        }
+        const gw = Math.max(4, plotW / n);
+        gapRects.push(`<rect x="${(x - gw / 2).toFixed(1)}" y="${padT}" width="${gw.toFixed(1)}" height="${plotH}" class="spark-gap" />`);
+      } else {
+        const v = Number(rawVal);
+        if (v > safeAxis) hasOverflow = true;
+        const y = yFor(v);
+        curSeg.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+        lastPt = { x, y, v };
+      }
+    });
+    if (curSeg.length > 0) segments.push(curSeg);
+
+    const breach = lastPt && lastPt.v >= warnThreshold;
+    const lineCls = breach ? "spark-line-bad" : "spark-line";
+    const dotCls = breach ? "spark-dot-bad" : "spark-dot";
+    const linesHtml = segments
+      .filter((seg) => seg.length >= 2)
+      .map((seg) => `<polyline points="${seg.join(" ")}" class="${lineCls}" />`)
+      .join("");
+    const dotHtml = lastPt
+      ? `<circle cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="3" class="${dotCls}" />`
+      : "";
+    const ovHtml = hasOverflow
+      ? `<text x="${W - padR}" y="${padT + 8}" text-anchor="end" class="svg-label-warn">OVERFLOW</text>`
+      : "";
+
+    return `<svg class="viz-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(field)} fixed-axis sparkline">
+      ${gapRects.join("")}
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" class="svg-axis" />
+      <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" class="svg-axis" />
+      <line x1="${padL}" y1="${yThresh}" x2="${W - padR}" y2="${yThresh}" class="svg-thresh" />
+      <text x="${padL - 3}" y="${padT + 4}" text-anchor="end" class="svg-label">${esc(safeAxis)}</text>
+      <text x="${padL - 3}" y="${padT + plotH}" text-anchor="end" class="svg-label">0</text>
+      <text x="${W - padR}" y="${H - 2}" text-anchor="end" class="svg-label">axis 0..${esc(safeAxis)}%</text>
+      ${linesHtml}
+      ${dotHtml}
+      ${ovHtml}
+    </svg>`;
+  }
+
+  function renderRibbonSvg(label, r, unit) {
+    if (!r || r.p50 == null) {
+      return `<div><strong>${esc(label)}</strong>: <em>UNKNOWN</em></div>`;
+    }
+    const axisMax = Math.max(1, num(r.axis_max, 100));
+    const W = 420;
+    const H = 50;
+    const padL = 12;
+    const padR = 14;
+    const trackW = W - padL - padR;
+    const xFor = (v) => padL + (Math.max(0, Math.min(axisMax, num(v, 0))) / axisMax) * trackW;
+
+    const x50 = xFor(r.p50);
+    const x95 = Math.max(x50, xFor(r.p95));
+    const x99 = Math.max(x95, xFor(r.p99));
+    const xMax = xFor(r.max);
+    const midX = padL + trackW / 2;
+    const midLabel = axisMax % 2 === 0 ? String(axisMax / 2) : (axisMax / 2).toFixed(1);
+
+    const ovBadge = r.overflow ? '<span class="tag-overflow">OVERFLOW</span>' : "";
+    const ovCap = r.overflow
+      ? `<rect x="${(W - padR - 4).toFixed(1)}" y="11" width="6" height="16" class="ribbon-overflow-cap"><title>Max ${esc(r.max)} exceeds fixed axis ${esc(axisMax)}</title></rect>`
+      : "";
+
+    const svg = `<svg class="viz-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)} percentile ribbon">
+      <rect x="${padL}" y="14" width="${trackW}" height="10" rx="2" class="ribbon-track" />
+      <rect x="${x50.toFixed(1)}" y="14" width="${Math.max(2, x95 - x50).toFixed(1)}" height="10" class="ribbon-p50-p95" />
+      <rect x="${x95.toFixed(1)}" y="15" width="${Math.max(1, x99 - x95).toFixed(1)}" height="8" class="ribbon-p95-p99" />
+      <line x1="${x50.toFixed(1)}" y1="11" x2="${x50.toFixed(1)}" y2="27" class="ribbon-p50-mark" />
+      <circle cx="${xMax.toFixed(1)}" cy="19" r="3.5" class="ribbon-max-mark"><title>Max=${esc(r.max)}${esc(unit)}</title></circle>
+      ${ovCap}
+      <text x="${padL}" y="42" class="svg-label">0</text>
+      <text x="${midX.toFixed(1)}" y="42" text-anchor="middle" class="svg-label">${esc(midLabel)}${esc(unit)}</text>
+      <text x="${W - padR}" y="42" text-anchor="end" class="svg-label">${esc(axisMax)}${esc(unit)}</text>
+    </svg>`;
+
+    return `<div>
+      <div class="kpi-headline"><strong>${esc(label)}</strong><span>${ovBadge}</span></div>
+      ${svg}
+      <div class="ribbon-stats">
+        <span>P50 <strong>${esc(r.p50)}${esc(unit)}</strong></span>
+        <span>P95 <strong>${esc(r.p95)}${esc(unit)}</strong></span>
+        <span>P99 <strong>${esc(r.p99)}${esc(unit)}</strong></span>
+        <span>Max <strong>${esc(r.max)}${esc(unit)}</strong></span>
+        <span>(axis 0..${esc(axisMax)}${esc(unit)})</span>
+      </div>
+    </div>`;
+  }
+
+  function renderNsxEdgesSvg(edges) {
+    if (!Array.isArray(edges) || edges.length === 0) {
+      return '<div class="kpi-sub">NSX datapath nominal (no active Edge nodes reported)</div>';
+    }
+    const W = 360;
+    const H = 18;
+    const threshX = (0.85 * W).toFixed(1);
+    return edges
+      .map((e) => {
+        const maxCore = Math.max(0, Math.min(100, num(e.cpu_max_core_pct, 0)));
+        const avgCore = Math.max(0, Math.min(100, num(e.cpu_avg_core_pct, 0)));
+        const maxW = ((maxCore / 100) * W).toFixed(1);
+        const avgW = ((avgCore / 100) * W).toFixed(1);
+        const maxCls = maxCore >= 85 ? "edge-bar-max-bad" : "edge-bar-max-ok";
+        return `<div class="edge-row">
+          <div class="edge-head">
+            <strong>${esc(e.edge_id)}</strong>
+            <span>max core <strong>${esc(e.cpu_max_core_pct)}%</strong> · avg ${esc(e.cpu_avg_core_pct)}% · mem ${esc(e.mem_used_pct)}%</span>
+          </div>
+          <svg class="viz-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="NSX Edge DPDK core utilization">
+            <rect x="0" y="2" width="${W}" height="14" rx="2" class="edge-bar-bg" />
+            <rect x="0" y="2" width="${maxW}" height="8" class="${maxCls}" />
+            <rect x="0" y="10" width="${avgW}" height="6" class="edge-bar-avg" />
+            <line x1="${threshX}" y1="0" x2="${threshX}" y2="${H}" class="svg-thresh-bad" />
+          </svg>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function renderSliceBar(slices) {
+    const bar = document.getElementById("slice-bar");
+    if (scope !== "fleet" || !slices || typeof slices !== "object") {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    const groups = [];
+    ALLOWED_SLICE_DIMS.forEach((dim) => {
+      const vals = Array.isArray(slices[dim]) ? slices[dim].filter((v) => v && v !== "[REDACTED]") : [];
+      if (vals.length === 0) return;
+      const chips = vals
+        .map((val) => {
+          const isAct = activeFilters[dim] === val;
+          return `<button type="button" class="slice-chip${isAct ? " active" : ""}" data-dim="${esc(dim)}" data-val="${esc(val)}">${esc(val)}</button>`;
+        })
+        .join("");
+      groups.push(`<div class="slice-group"><span class="slice-dim-label">${esc(dim)}</span>${chips}</div>`);
+    });
+    if (groups.length === 0) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    const hasActive = Object.keys(activeFilters).length > 0;
+    const clearBtn = hasActive ? '<button type="button" id="slice-clear-btn" class="slice-clear">Clear filters</button>' : "";
+    bar.innerHTML = groups.join("") + clearBtn;
+    bar.classList.remove("hidden");
+
+    bar.querySelectorAll(".slice-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = btn.dataset.dim;
+        const v = btn.dataset.val;
+        if (!ALLOWED_SLICE_DIMS.includes(d)) return;
+        if (activeFilters[d] === v) {
+          delete activeFilters[d];
+        } else {
+          activeFilters[d] = v;
+        }
+        refresh();
+      });
+    });
+    const clearEl = document.getElementById("slice-clear-btn");
+    if (clearEl) {
+      clearEl.addEventListener("click", () => {
+        Object.keys(activeFilters).forEach((k) => delete activeFilters[k]);
+        refresh();
+      });
+    }
   }
 
   async function openDrilldown(host) {
@@ -37,10 +321,10 @@
     const resp = await fetch(`/api/vmware/drilldown?${q.toString()}`);
     const data = await resp.json();
     if (!resp.ok) {
-      drawer.innerHTML = `<div class="banner-lockdown">Denied (${resp.status}): ${esc(data.error)}</div>`;
+      drawer.innerHTML = `<div class="banner-lockdown">Denied (${esc(resp.status)}): ${esc(data.error)}</div>`;
       return;
     }
-    if (data.status === "unavailable_lockdown") {
+    if (data.status === "unavailable_lockdown" || data.status === "error") {
       drawer.innerHTML = `<div class="banner-lockdown">${esc(data.message)}</div>`;
       return;
     }
@@ -51,11 +335,24 @@
   }
 
   async function refresh() {
+    syncWallboardBtn();
+    const seq = ++refreshSeq;
+    if (activeAbort) {
+      activeAbort.abort();
+    }
+    const ctrl = new AbortController();
+    activeAbort = ctrl;
+
     const win = winSelect.value;
     const q = new URLSearchParams({ window: win });
     if (wallboard) q.set("mode", "wallboard");
-    if (params.get("host")) q.set("host", params.get("host"));
+    if (!wallboard && params.get("host")) q.set("host", params.get("host"));
     if (params.get("cluster")) q.set("cluster", params.get("cluster"));
+    if (scope === "fleet") {
+      Object.entries(activeFilters).forEach(([k, v]) => {
+        if (v) q.set(k, v);
+      });
+    }
 
     const endpoint =
       scope === "esx"
@@ -64,36 +361,54 @@
         ? `/api/cluster/snapshot?${q}`
         : `/api/fleet/summary?${q}`;
 
-    const [snapRes, culpRes] = await Promise.all([
-      fetch(endpoint),
-      fetch(`/api/vmware/culprits?scope=${scope}&k=10${wallboard ? "&mode=wallboard" : ""}`),
-    ]);
+    let snapRes;
+    let culpRes;
+    try {
+      [snapRes, culpRes] = await Promise.all([
+        fetch(endpoint, { signal: ctrl.signal }),
+        fetch(`/api/vmware/culprits?scope=${scope}&k=10${wallboard ? "&mode=wallboard" : ""}`, { signal: ctrl.signal }),
+      ]);
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      throw err;
+    }
     const data = await snapRes.json();
     const culp = await culpRes.json();
+    if (seq !== refreshSeq) return;
 
     const slo = data.slo || data.fleet_slo || {};
+    const verdict = slo.verdict || "UNKNOWN";
     const pill = document.getElementById("verdict-pill");
-    pill.textContent = slo.verdict || "UNKNOWN";
-    pill.className = `pill pill-${slo.verdict || "UNKNOWN"}`;
+    pill.textContent = verdict;
+    pill.className = `pill pill-${verdict}`;
+
+    const reasons = Array.isArray(slo.latest_breach_reasons) ? slo.latest_breach_reasons : [];
+    document.getElementById("breach-summary").textContent = reasons.length ? reasons.slice(0, 3).join(" · ") : "";
 
     document.getElementById("slo-metrics").innerHTML = [
-      `<div class="kv-card">Yield: <strong>${slo.yield_pct == null ? "UNKNOWN" : slo.yield_pct + "%"}</strong></div>`,
+      `<div class="kv-card">Yield: <strong>${slo.yield_pct == null ? "UNKNOWN" : esc(slo.yield_pct) + "%"}</strong></div>`,
       `<div class="kv-card">Good min: <strong>${esc(slo.good_minutes)}</strong></div>`,
       `<div class="kv-card">Bad min: <strong>${esc(slo.bad_minutes)}</strong></div>`,
       `<div class="kv-card">Unknown min: <strong>${esc(slo.unknown_minutes)}</strong></div>`,
       `<div class="kv-card">Coverage: <strong>${esc(slo.coverage_pct)}%</strong></div>`,
     ].join("");
 
+    document.getElementById("slo-strip").innerHTML = renderSloStripSvg(data.series);
+
     const dh = data.dark_hosts;
+    document.getElementById("dark-host-bar").innerHTML = renderDarkHostBarSvg(dh);
     document.getElementById("dark-host-strip").innerHTML = dh
-      ? Object.entries(dh)
-          .map(([k, v]) => `<div class="bucket-chip">${esc(k)}: <strong>${esc(v)}</strong></div>`)
+      ? DARK_BUCKET_ORDER.filter((k) => k in dh)
+          .map(
+            (k) =>
+              `<div class="bucket-chip"><span class="bucket-dot dot-${esc(k)}"></span>${esc(k)}: <strong>${esc(dh[k])}</strong></div>`
+          )
           .join("")
       : "";
 
     const badges = [];
-    if (data.ha) badges.push(`HA deficit=${data.ha.failover_deficit} · isolated=${data.ha.isolated_hosts}`);
-    if (data.vsan && data.vsan.enabled) badges.push(`vSAN=${data.vsan.health_status} · resync=${data.vsan.resync_objects}`);
+    if (data.ha) badges.push(`HA deficit=${data.ha.failover_deficit} · isolated=${data.ha.isolated_hosts} · hb_ds=${data.ha.heartbeat_datastores}`);
+    if (data.vsan && data.vsan.enabled) badges.push(`vSAN=${data.vsan.health_status} · resync=${data.vsan.resync_objects} · cong=${data.vsan.congestion_max}`);
     if (data.nsx) badges.push(`NSX CP=${data.nsx.control_plane_status} · BFD down=${data.nsx.bfd_tunnels_down} · BGP down=${data.nsx.bgp_peers_down}`);
     document.getElementById("control-badges").innerHTML = badges
       .map((b) => `<span class="bucket-chip">${esc(b)}</span>`)
@@ -101,32 +416,79 @@
 
     if (scope === "esx") {
       const psi = data.proxy_psi || {};
-      document.getElementById("cpu-panel").innerHTML = `CPU Proxy PSI: <strong>${psi.cpu && psi.cpu.value != null ? psi.cpu.value + "%" : "UNKNOWN"}</strong> · NUMA local: ${esc((data.numa_local_pct || []).join("%, "))}%`;
-      document.getElementById("mem-panel").innerHTML = `Memory Proxy PSI: <strong>${psi.mem && psi.mem.value != null ? psi.mem.value + "%" : "UNKNOWN"}</strong>`;
-      document.getElementById("storage-panel").innerHTML = `Storage Proxy PSI: <strong>${psi.storage && psi.storage.value != null ? psi.storage.value + "%" : "UNKNOWN"}</strong> · LUNs: ${esc((data.luns || []).length)}`;
-      document.getElementById("net-panel").innerHTML = `Net Proxy PSI: <strong>${psi.net && psi.net.value != null ? psi.net.value + "%" : "UNKNOWN"}</strong> · NICs: ${esc((data.nics || []).length)}`;
+      const series = data.series || [];
+      const cpuVal = psi.cpu && psi.cpu.value != null ? `${esc(psi.cpu.value)}%` : "UNKNOWN";
+      const memVal = psi.mem && psi.mem.value != null ? `${esc(psi.mem.value)}%` : "UNKNOWN";
+      const stoVal = psi.storage && psi.storage.value != null ? `${esc(psi.storage.value)}%` : "UNKNOWN";
+      const netVal = psi.net && psi.net.value != null ? `${esc(psi.net.value)}%` : "UNKNOWN";
+
+      const pcpuNums = Array.isArray(data.pcpu_skew) ? data.pcpu_skew.map(Number).filter(Number.isFinite) : [];
+      const pcpu = pcpuNums.length
+        ? `pCPU skew: max ${esc(Math.max(...pcpuNums))}% / min ${esc(Math.min(...pcpuNums))}%`
+        : "pCPU skew: n/a";
+      const numa = Array.isArray(data.numa_local_pct) && data.numa_local_pct.length
+        ? `NUMA local: ${esc(data.numa_local_pct.join("%, "))}%`
+        : "NUMA local: n/a";
+      const lunMeta = (data.luns || [])
+        .slice(0, 3)
+        .map((l) => `${esc(l.lun_id)} (paths=${esc(l.paths_active)}/${esc(l.paths_dead)} dead)`)
+        .join(" · ");
+      const nicMeta = (data.nics || [])
+        .map((n) => {
+          const spd = n.link_speed_mbps != null ? n.link_speed_mbps : n.speed_mbps;
+          return `${esc(n.nic)}: ${n.link_up ? "UP" : "DOWN"}${spd != null ? " " + esc(spd) + "Mbps" : ""}`;
+        })
+        .join(" · ");
+
+      document.getElementById("cpu-panel").innerHTML =
+        `<div class="kpi-headline"><span class="kpi-val">${cpuVal}</span><span class="kpi-sub">${pcpu}</span></div>` +
+        renderSparklineSvg(series, "cpu", 100, 25) +
+        `<div class="mini-meta">${numa}</div>`;
+      document.getElementById("mem-panel").innerHTML =
+        `<div class="kpi-headline"><span class="kpi-val">${memVal}</span><span class="kpi-sub">Balloon / Swap-in Pressure</span></div>` +
+        renderSparklineSvg(series, "mem", 100, 25);
+      document.getElementById("storage-panel").innerHTML =
+        `<div class="kpi-headline"><span class="kpi-val">${stoVal}</span><span class="kpi-sub">LUNs: ${esc((data.luns || []).length)}</span></div>` +
+        renderSparklineSvg(series, "storage", 100, 25) +
+        `<div class="mini-meta">${lunMeta || "No active LUNs"}</div>`;
+      document.getElementById("net-panel").innerHTML =
+        `<div class="kpi-headline"><span class="kpi-val">${netVal}</span><span class="kpi-sub">NICs: ${esc((data.nics || []).length)}</span></div>` +
+        renderSparklineSvg(series, "net", 100, 25) +
+        `<div class="mini-meta">${nicMeta || "No NIC telemetry"}</div>`;
     } else {
       const r = data.ribbons || {};
-      document.getElementById("cpu-panel").innerHTML = ribbonHtml("Host CPU Proxy PSI (%)", r.cpu_psi);
-      document.getElementById("mem-panel").innerHTML = ribbonHtml("Host Memory Balloon (%)", r.mem_balloon);
-      document.getElementById("storage-panel").innerHTML = ribbonHtml("Host Storage Latency (ms)", r.storage_ms);
+      document.getElementById("cpu-panel").innerHTML = renderRibbonSvg("Host CPU Proxy PSI", r.cpu_psi, "%");
+      document.getElementById("mem-panel").innerHTML = renderRibbonSvg("Host Memory Balloon", r.mem_balloon, "%");
+      document.getElementById("storage-panel").innerHTML = renderRibbonSvg("Host Storage Latency", r.storage_ms, "ms");
       const edges = (data.nsx && data.nsx.edges) || [];
-      document.getElementById("net-panel").innerHTML = edges.length
-        ? edges.map((e) => `<div>${esc(e.edge_id)}: max core <strong>${esc(e.cpu_max_core_pct)}%</strong> (avg ${esc(e.cpu_avg_core_pct)}%)</div>`).join("")
-        : "NSX datapath nominal";
+      document.getElementById("net-panel").innerHTML = renderNsxEdgesSvg(edges);
     }
 
+    renderSliceBar(data.slices);
+
     const attr = data.attribution;
-    document.getElementById("attribution-box").innerHTML = attr
-      ? `<strong>${esc(attr.classification)}</strong>: ${esc(attr.summary)}`
-      : `Host: ${esc(data.host)}`;
+    if (attr) {
+      const factors = Array.isArray(attr.top_factors) && attr.top_factors.length
+        ? `<div class="factor-list">${attr.top_factors
+            .slice(0, 4)
+            .map(
+              (f) =>
+                `<span class="factor-chip">${esc(f.attribute)} · ${esc(f.bad_in_slice)}/${esc(attr.bad_count)} (${esc(f.breach_coverage_pct)}%, RR=${esc(f.risk_ratio)})</span>`
+            )
+            .join("")}</div>`
+        : "";
+      document.getElementById("attribution-box").innerHTML =
+        `<div><strong>${esc(attr.classification)}</strong>: ${esc(attr.summary)}</div>${factors}`;
+    } else {
+      document.getElementById("attribution-box").innerHTML = `Host: <strong>${esc(data.host)}</strong>`;
+    }
 
     let hostsHtml = "";
     if (scope === "cluster" && Array.isArray(data.hosts)) {
       hostsHtml = `<table><thead><tr><th>Host</th><th>Bucket</th><th>CPU PSI</th><th>Storage ms</th><th>Action</th></tr></thead><tbody>${data.hosts
         .map(
           (h) =>
-            `<tr><td>${esc(h.esxi_host)}</td><td>${esc(h.dark_bucket)}</td><td>${h.cpu_psi == null ? "UNKNOWN" : esc(h.cpu_psi) + "%"}</td><td>${esc(h.storage_gavg_ms)}</td><td><button type="button" class="drill-btn" data-host="${esc(h.esxi_host)}">Drill-down</button></td></tr>`
+            `<tr><td>${esc(h.esxi_host)}</td><td>${esc(h.dark_bucket)}</td><td>${h.cpu_psi == null ? "UNKNOWN" : esc(h.cpu_psi) + "%"}</td><td>${esc(h.storage_gavg_ms)}</td><td>${wallboard ? "<em>Redacted</em>" : `<button type="button" class="drill-btn" data-host="${esc(h.esxi_host)}">Drill-down</button>`}</td></tr>`
         )
         .join("")}</tbody></table>`;
     }
@@ -165,14 +527,14 @@
   }
 
   winSelect.addEventListener("change", refresh);
-  document.getElementById("wallboard-btn").addEventListener("click", () => {
-    wallboard = !wallboard;
-    refresh();
-  });
+  wallboardBtn.addEventListener("click", toggleWallboard);
   document.getElementById("inspector-btn").addEventListener("click", openInspector);
   document.getElementById("inspector-close").addEventListener("click", () => modal.close());
 
   document.addEventListener("keydown", (e) => {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA")) {
+      return;
+    }
     if (e.key >= "1" && e.key <= "9") {
       const el = document.getElementById(`band-${e.key}`);
       if (el) el.focus();
@@ -181,8 +543,7 @@
       winSelect.value = opts[(opts.indexOf(winSelect.value) + 1) % opts.length];
       refresh();
     } else if (e.key === "w") {
-      wallboard = !wallboard;
-      refresh();
+      toggleWallboard();
     } else if (e.key === "?") {
       openInspector();
     }

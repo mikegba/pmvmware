@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hmac
-import html
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -118,17 +117,6 @@ def redact_for_wallboard(obj: Any) -> Any:
         return out
     if isinstance(obj, list):
         return [redact_for_wallboard(x) for x in obj]
-    return obj
-
-
-def sanitize_strings(obj: Any) -> Any:
-    """Escape external PMDA string fields defensively when requested for HTML contexts."""
-    if isinstance(obj, dict):
-        return {k: sanitize_strings(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [sanitize_strings(x) for x in obj]
-    if isinstance(obj, str):
-        return html.escape(obj, quote=True)
     return obj
 
 
