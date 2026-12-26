@@ -834,6 +834,7 @@ class EnterpriseEstateSimulator:
                     )
                 vc_children.append(
                     {
+                        "pmcd_host": spec.cluster_id,
                         "role": "cluster",
                         "tags": {
                             "vcenter_id": vc_id,

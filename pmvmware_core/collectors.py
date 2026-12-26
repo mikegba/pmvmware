@@ -544,9 +544,17 @@ class VmwareTelemetryHub:
         seen_ds_ids: set[str] = set()
         seen_edge_ids: set[str] = set()
 
-        for target in targets:
+        _role_order = {"vcenter": 0, "vcsa": 0, "nsx": 1, "": 2, "esxi": 3}
+        ordered_targets = sorted(
+            targets,
+            key=lambda t: (_role_order.get((self._pmapi_pool._allowlist.tags_for(t).get("role") or "").lower(), 9), t),
+        )
+
+        for target in ordered_targets:
             tags = self._pmapi_pool._allowlist.tags_for(target)
             role = (tags.get("role") or "").lower()
+            if role not in ("", "vcenter", "vcsa", "nsx", "esxi"):
+                continue
             try:
                 client = self._pmapi_pool.acquire(target)
             except (PermissionError, ValueError):

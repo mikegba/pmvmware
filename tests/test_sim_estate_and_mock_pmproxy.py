@@ -107,6 +107,9 @@ class TestMockPmproxyLiveIntegration(unittest.TestCase):
         hub = VmwareTelemetryHub(pmapi_pool=pool)
         try:
             hub.poll_once()
+            # Cluster IDs must be allowlisted for ?cluster= queries, and background poll must NOT burn pool contexts on esxi_ondemand/cluster entries
+            self.assertTrue(allowlist.is_allowed("cl-m2-core-01"))
+            self.assertLessEqual(pool.stats()["active_contexts"], 10)
             fleet = hub.get_fleet_summary()
             self.assertEqual(len(fleet["clusters"]), 5)
             self.assertEqual(sum(fleet["dark_hosts"].values()), 40)

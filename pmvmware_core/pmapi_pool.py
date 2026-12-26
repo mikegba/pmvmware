@@ -88,7 +88,7 @@ class VmwareTargetAllowlist:
                             merged[str(tk)] = str(tv)
                 role = item.get("role")
                 if role:
-                    merged.setdefault("role", str(role))
+                    merged["role"] = str(role)
                 hs = str(item.get("pmcd_host") or "").strip()
                 if hs:
                     extracted.append(hs)

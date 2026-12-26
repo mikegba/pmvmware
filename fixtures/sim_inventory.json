@@ -10,6 +10,7 @@
       },
       "children": [
         {
+          "pmcd_host": "cl-m2-core-01",
           "role": "cluster",
           "tags": {
             "vcenter_id": "vc-prod-01.corp.local",
@@ -142,6 +143,7 @@
           ]
         },
         {
+          "pmcd_host": "cl-m2-app-02",
           "role": "cluster",
           "tags": {
             "vcenter_id": "vc-prod-01.corp.local",
@@ -274,6 +276,7 @@
           ]
         },
         {
+          "pmcd_host": "cl-edc-vsan-01",
           "role": "cluster",
           "tags": {
             "vcenter_id": "vc-prod-01.corp.local",
@@ -376,6 +379,7 @@
           ]
         },
         {
+          "pmcd_host": "cl-edc-db-02",
           "role": "cluster",
           "tags": {
             "vcenter_id": "vc-prod-01.corp.local",
@@ -517,6 +521,7 @@
       },
       "children": [
         {
+          "pmcd_host": "cl-gcve-dr-01",
           "role": "cluster",
           "tags": {
             "vcenter_id": "vc-prod-02.corp.local",
