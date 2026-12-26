@@ -22,22 +22,41 @@
         <select id="window-select">
           <option value="5m">5m</option>
           <option value="15m" selected>15m</option>
+          <option value="30m">30m</option>
           <option value="1h">1h</option>
+          <option value="3h">3h</option>
           <option value="6h">6h</option>
           <option value="24h">24h</option>
         </select>
       </label>
       <button id="wallboard-btn" type="button" aria-pressed="false">Wallboard (w)</button>
+      <button id="glossary-btn" type="button">Glossary (g)</button>
       <button id="inspector-btn" type="button">PCP -T Inspector (?)</button>
     </div>
   </header>
 
+  <section id="band-0" class="header-meta" aria-label="Dashboard header context and coverage">
+    <div class="meta-left">
+      <span id="meta-purpose" class="meta-purpose"></span>
+      <span id="meta-audience" class="meta-chip"></span>
+    </div>
+    <div class="meta-right">
+      <span id="meta-coverage" class="meta-chip meta-coverage">Reporting —</span>
+      <span id="meta-freshness" class="meta-chip">Freshness —</span>
+      <span id="meta-clock" class="meta-chip meta-clock">Clock —</span>
+    </div>
+  </section>
+
   <main class="grid-9band">
     <section id="band-1" class="band band-wide" tabindex="0">
       <div class="band-head">
-        <h2>Band 1 · Verdict &amp; 20s Good-Minute SLO</h2>
+        <div>
+          <h2>Band 1 · Are workloads impaired right now? (20s Good-Minute SLO)</h2>
+          <p class="panel-subtitle">Three-state 20s Good-Minute accounting (good / bad / unknown; never zero-filled). Lower bad minutes and higher yield are better; unknown &gt; 5% flags Low Confidence.</p>
+        </div>
         <div class="head-right">
           <span id="breach-summary" class="breach-summary"></span>
+          <span id="confidence-pill" class="pill pill-LOWCONF hidden">LOW CONFIDENCE</span>
           <span id="verdict-pill" class="pill">LOADING</span>
         </div>
       </div>
@@ -46,62 +65,136 @@
       <div id="dark-host-bar" class="svg-wrap" aria-label="Dark-Host coverage bar"></div>
       <div id="dark-host-strip" class="dark-strip"></div>
       <div id="control-badges" class="badge-row"></div>
+      <div id="headroom-strip" class="headroom-strip" aria-label="Hard-limit headroom"></div>
     </section>
 
+    <!-- Canonical subsystem order per Design & Layout Guide: Memory -> CPU -> Storage -> Network -->
     <section id="band-2" class="band" tabindex="0">
-      <div class="band-head"><h2>Band 2 · CPU Scheduler Proxy PSI</h2><span class="tag-modelled">MODELLED</span></div>
-      <div id="cpu-panel" class="panel-body"></div>
-    </section>
-
-    <section id="band-3" class="band" tabindex="0">
-      <div class="band-head"><h2>Band 3 · Memory Reclaim Proxy PSI</h2><span class="tag-modelled">MODELLED</span></div>
+      <div class="band-head">
+        <div>
+          <h2>Band 2 · Are VMs waiting for memory?</h2>
+          <p class="panel-subtitle">Memory reclaim Proxy PSI / balloon % &amp; swap-in · higher is worse · Degraded ≥ 5%, Impaired ≥ 10% (fixed axis 0..25%)</p>
+        </div>
+        <span class="tag-modelled">MODELLED</span>
+      </div>
       <div id="mem-panel" class="panel-body"></div>
     </section>
 
+    <section id="band-3" class="band" tabindex="0">
+      <div class="band-head">
+        <div>
+          <h2>Band 3 · Are VMs waiting for CPU?</h2>
+          <p class="panel-subtitle">CPU scheduler wait (Ready / Co-Stop / Max-Limited) · higher is worse · Degraded ≥ 5%, Impaired ≥ 10% (fixed axis 0..50%)</p>
+        </div>
+        <span class="tag-modelled">MODELLED</span>
+      </div>
+      <div id="cpu-panel" class="panel-body"></div>
+    </section>
+
     <section id="band-4" class="band" tabindex="0">
-      <div class="band-head"><h2>Band 4 · Storage &amp; vSAN Proxy PSI</h2><span class="tag-modelled">MODELLED</span></div>
+      <div class="band-head">
+        <div>
+          <h2>Band 4 · Are VMs waiting on storage or vSAN? (mean)</h2>
+          <p class="panel-subtitle">Counter-derived LUN DAVG/KAVG/GAVG (per-interval mean, ≥ 10 IOPS floor; 100% on APD) &amp; vSAN congestion · higher is worse · Degraded ≥ 15ms, Impaired ≥ 25ms (fixed axis 0..50ms)</p>
+        </div>
+        <span class="tag-modelled">MODELLED · MEAN</span>
+      </div>
       <div id="storage-panel" class="panel-body"></div>
     </section>
 
     <section id="band-5" class="band" tabindex="0">
-      <div class="band-head"><h2>Band 5 · Network &amp; NSX Datapath</h2><span class="tag-live">20s GRID</span></div>
+      <div class="band-head">
+        <div>
+          <h2>Band 5 · Is the network or NSX datapath dropping packets?</h2>
+          <p class="panel-subtitle">NSX Edge hottest single DPDK core %, BFD/BGP state, &amp; physical NIC link/drops · higher is worse · Degraded ≥ 70%, Impaired ≥ 85% (fixed axis 0..100%)</p>
+        </div>
+        <span class="tag-live">20s GRID</span>
+      </div>
       <div id="net-panel" class="panel-body"></div>
     </section>
 
     <section id="band-6" class="band band-wide" tabindex="0">
-      <div class="band-head"><h2>Band 6 · Cohort Attribution &amp; Top-K Culprits</h2></div>
+      <div class="band-head">
+        <div>
+          <h2>Band 6 · Who is causing it? (Cohort Attribution &amp; Top-K Culprits)</h2>
+          <p class="panel-subtitle">Common-factor G-test cohort attribution phrased as an evidence-backed hypothesis (not a status verdict), plus worst-first Top-K VM / LUN / Edge culprits.</p>
+        </div>
+      </div>
       <div id="slice-bar" class="slice-bar hidden" aria-label="Fleet cohort slice filters"></div>
+      <div id="hypothesis-box" class="hypothesis-box hidden"></div>
       <div id="attribution-box" class="panel-body"></div>
       <div id="culprits-table" class="panel-body"></div>
       <div id="drilldown-drawer" class="drawer hidden"></div>
     </section>
 
-    <section id="band-7" class="band band-wide" tabindex="0">
-      <div class="band-head"><h2>Band 7 · Six-Lens Posture (What Hurts Next)</h2></div>
+    <section id="band-7" class="band band-wide wallboard-hide" tabindex="0">
+      <div class="band-head">
+        <div>
+          <h2>Band 7 · What hurts next? (Exposure &amp; Six-Lens Posture)</h2>
+          <p class="panel-subtitle">Future-risk exposure kept strictly separate from Lens 1 live impact. Hidden on shared Wallboards to avoid exposing exploitable targets.</p>
+        </div>
+      </div>
       <div id="posture-grid" class="lens-grid"></div>
     </section>
 
     <section id="band-8" class="band" tabindex="0">
-      <div class="band-head"><h2>Band 8 · Telemetry Watchdog</h2></div>
+      <div class="band-head">
+        <div>
+          <h2>Band 8 · Is telemetry complete? (Watchdog &amp; Coverage)</h2>
+          <p class="panel-subtitle">PMDA poll latency, snapshot freshness (&gt; 60s = Unknown gap), and vCenter 429 synchronous QueryPerf circuit-breaker state.</p>
+        </div>
+      </div>
       <div id="watchdog-panel" class="panel-body"></div>
     </section>
 
-    <section id="band-9" class="band" tabindex="0">
-      <div class="band-head"><h2>Band 9 · PCP -T Inspector &amp; Envelopes</h2></div>
+    <section id="band-9" class="band wallboard-hide" tabindex="0">
+      <div class="band-head">
+        <div>
+          <h2>Band 9 · Metric Registry &amp; Federation Envelopes</h2>
+          <p class="panel-subtitle">Low-cardinality Plane A OpenMetrics, Plane B Top-K culprits, and Plane C Six-Lens posture JSON contracts.</p>
+        </div>
+      </div>
       <div id="export-panel" class="panel-body">
         <a href="/metrics" target="_blank" rel="noopener noreferrer">Plane A OpenMetrics (/metrics)</a> ·
         <a href="/api/fleet/summary" target="_blank" rel="noopener noreferrer">Federation JSON (/api/fleet/summary)</a> ·
         <a href="/api/vmware/posture" target="_blank" rel="noopener noreferrer">Plane C Posture (/api/vmware/posture)</a>
       </div>
     </section>
+
+    <section id="band-context" class="band band-wide" tabindex="0">
+      <details id="context-details">
+        <summary class="context-summary">Context (collapsed) · Elastic host CPU / memory consumption &amp; active vMotions (non-alerting)</summary>
+        <div id="context-panel" class="panel-body context-body"></div>
+      </details>
+    </section>
   </main>
 
   <dialog id="inspector-modal">
     <div class="modal-head">
-      <h3>PCP -T Metric &amp; MODELLED Formula Inspector</h3>
+      <h3>PCP -T Metric Registry &amp; MODELLED Formula Inspector</h3>
       <button id="inspector-close" type="button">Close</button>
     </div>
     <div id="inspector-body"></div>
+  </dialog>
+
+  <dialog id="glossary-modal">
+    <div class="modal-head">
+      <h3>Host &amp; Platform Health Vocabulary Glossary</h3>
+      <button id="glossary-close" type="button">Close</button>
+    </div>
+    <div class="glossary-body">
+      <table>
+        <thead><tr><th>Term</th><th>Definition</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Lens 1 (Impact now)</strong></td><td><code>UNIMPAIRED</code>, <code>DEGRADED</code>, <code>IMPAIRED</code>, <code>FAILING</code>, or grey <code>UNKNOWN</code> (stale &gt; 60s or missing telemetry). Never zero-filled.</td></tr>
+          <tr><td><strong>Posture Lenses (2–6)</strong></td><td><strong>Out of support</strong> (Lens 2 Software: Current / Lagging / End of life) · <strong>Unpatched</strong> (Lens 3 Patch: Patched / Exposed / Critically exposed) · <strong>Risky config</strong> (Lens 4 Config: Sound / Fragile / Hazardous) · <strong>Hardening</strong> (Lens 5 Security: Hardened / Baseline / Weak) · <strong>Blind spots</strong> (Lens 6 Observability: Diagnosable / Partial / Blind).</td></tr>
+          <tr><td><strong>Good / Bad / Unknown minute</strong></td><td>Three 20s vSphere ticks roll into one minute: ≥ 1 bad tick = <code>bad</code>; else ≥ 2 unknown ticks = <code>unknown</code>; else <code>good</code>. When unknown share &gt; 5%, SLO yield is labelled <code>LOW CONFIDENCE</code>.</td></tr>
+          <tr><td><strong>Counter-derived latency (mean)</strong></td><td>vSphere LUN <code>DAVG</code>/<code>KAVG</code>/<code>GAVG</code> are per-interval means (gated by ≥ 10 IOPS floor; bypassed to 100% during APD). Host-distribution ribbons show <code>P50</code>/<code>P95</code>/<code>P99</code>/<code>Max</code> across hosts, never an average across hosts.</td></tr>
+          <tr><td><strong>Cause class (hypothesis)</strong></td><td><code>transient_fault</code>, <code>insufficient_resource</code>, or <code>unsupportable_workload</code> — shown as a neutral hypothesis with evidence, never as a status colour.</td></tr>
+          <tr><td><strong>Elastic vs Hard-limit</strong></td><td>Elastic consumption (CPU %, memory %) lives in the collapsed Context row. Hard limits (datastore free space &lt; 20%, inaccessible datastores, stale snapshots ≥ 72h) appear in impact headroom.</td></tr>
+        </tbody>
+      </table>
+    </div>
   </dialog>
 
   <script src="/static/app.js"></script>

@@ -14,17 +14,20 @@ LUN_IOPS_FLOOR = 10.0
 WINDOW_TICK_MAP: Dict[str, int] = {
     "5m": 15,
     "15m": 45,
+    "30m": 90,
     "1h": 180,
+    "3h": 540,
     "6h": 1080,
     "24h": 4320,
 }
 
+# Aligned with pmda_vmware_esxi (domain 428) ESXi kernel memory state enum:
+# 0=high, 1=soft, 2=hard, 3=low
 _MEM_STATE_WEIGHT: Dict[int, float] = {
-    0: 0.0,   # High
-    1: 0.0,   # Clear
-    2: 35.0,  # Soft
-    3: 75.0,  # Hard
-    4: 100.0, # Low
+    0: 0.0,    # High (healthy)
+    1: 35.0,   # Soft (ballooning active)
+    2: 75.0,   # Hard (compression/swapping active — breaches SLI)
+    3: 100.0,  # Low (severe memory starvation — breaches SLI)
 }
 
 
@@ -202,7 +205,7 @@ class VmwareSloEngine:
         mem_state = sample.get("host_memory_state")
         if self._consec_swapin >= 2:
             reasons.append(f"mem_swapin_sustained={swapin_bps:.0f}B/s")
-        if mem_state is not None and int(mem_state) >= 3:
+        if mem_state is not None and int(mem_state) >= 2:
             reasons.append(f"host_memory_state={int(mem_state)}")
         if balloon_pct is not None and balloon_pct >= 10.0:
             reasons.append(f"mem_balloon_pct={balloon_pct:.1f}%")
@@ -310,6 +313,8 @@ class VmwareSloEngine:
 
         yield_pct = round(good_m / known_m * 100.0, 2) if known_m > 0 else None
         coverage_pct = round(known_m / total_m * 100.0, 2) if total_m > 0 else 0.0
+        unknown_pct = round(unk_m / total_m * 100.0, 2) if total_m > 0 else 100.0
+        low_confidence = unknown_pct > 5.0
 
         latest = recent[-1] if recent else None
         if latest is None or latest.state == "unknown":
@@ -334,6 +339,8 @@ class VmwareSloEngine:
             "unknown_minutes": unk_m,
             "yield_pct": yield_pct,
             "coverage_pct": coverage_pct,
+            "unknown_pct": unknown_pct,
+            "low_confidence": low_confidence,
             "latest_breach_reasons": list(latest.breach_reasons) if latest else [],
             "series": [
                 {

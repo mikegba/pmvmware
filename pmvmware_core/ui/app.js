@@ -13,21 +13,41 @@
     "not_responding",
     "stale_pmda",
   ];
+  const SCOPE_META = {
+    esx: {
+      title: "pmesx",
+      purpose: "Single ESXi host survival: which subsystem is hurting and which VM/LUN is causing it?",
+      audience: "Audience: On-call & Platform Engineer",
+    },
+    cluster: {
+      title: "pmvmcluster",
+      purpose: "vSphere cluster health: are hosts impaired, is HA/vSAN degraded, and where is impact concentrated?",
+      audience: "Audience: On-call & Cluster Owner",
+    },
+    fleet: {
+      title: "pmvmfleet",
+      purpose: "Multi-vCenter & NSX estate: how much can we see, are SLOs burning, and which cohort hurts most?",
+      audience: "Audience: On-call, Incident Commander & Manager",
+    },
+  };
+
   const activeFilters = {};
   ALLOWED_SLICE_DIMS.forEach((dim) => {
     const val = params.get(dim);
     if (val) activeFilters[dim] = val;
   });
 
-  const scopeNames = { esx: "pmesx", cluster: "pmvmcluster", fleet: "pmvmfleet" };
-  document.getElementById("scope-title").textContent = scopeNames[scope];
+  document.getElementById("scope-title").textContent = SCOPE_META[scope].title;
+  document.getElementById("meta-purpose").textContent = SCOPE_META[scope].purpose;
+  document.getElementById("meta-audience").textContent = SCOPE_META[scope].audience;
   document.querySelectorAll(".scope-nav a").forEach((a) => {
     if (a.dataset.scope === scope) a.classList.add("active");
   });
 
   const winSelect = document.getElementById("window-select");
   const wallboardBtn = document.getElementById("wallboard-btn");
-  const modal = document.getElementById("inspector-modal");
+  const inspectorModal = document.getElementById("inspector-modal");
+  const glossaryModal = document.getElementById("glossary-modal");
 
   function esc(v) {
     return String(v == null ? "" : v)
@@ -43,10 +63,26 @@
     return Number.isFinite(n) ? n : fallback;
   }
 
+  function formatDualClock(epochSec) {
+    const dt = epochSec ? new Date(epochSec * 1000) : new Date();
+    const localTime = dt.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" });
+    const utcTime = dt.toISOString().slice(11, 19) + " UTC";
+    return `${localTime} (${utcTime})`;
+  }
+
+  function lensClass(state) {
+    const s = String(state || "").toLowerCase();
+    if (["current", "patched", "sound", "hardened", "diagnosable"].includes(s)) return "lens-ok";
+    if (["lagging", "exposed", "fragile", "baseline", "partial"].includes(s)) return "lens-warn";
+    if (["end of life", "critically exposed", "hazardous", "weak", "blind"].includes(s)) return "lens-bad";
+    return "lens-unk";
+  }
+
   let refreshSeq = 0;
   let activeAbort = null;
 
-  function syncWallboardBtn() {
+  function syncWallboardUi() {
+    document.body.classList.toggle("wallboard-mode", wallboard);
     wallboardBtn.classList.toggle("btn-active", wallboard);
     wallboardBtn.setAttribute("aria-pressed", wallboard ? "true" : "false");
   }
@@ -84,7 +120,7 @@
         return `<rect x="${x}" y="2" width="${barW.toFixed(1)}" height="${H - 4}" rx="1" class="slo-tick-${st}"><title>${esc(tsLabel)}: ${esc(st.toUpperCase())}</title></rect>`;
       })
       .join("");
-    return `<svg class="viz-svg viz-svg-strip" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="20-second SLO tick history">${rects}</svg><div class="svg-caption"><span>20s Good-Minute ticks (${n} intervals)</span><span>Green=Good · Red=Bad · Gray=Unknown gap</span></div>`;
+    return `<svg class="viz-svg viz-svg-strip" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="20-second SLO tick history">${rects}</svg><div class="svg-caption"><span>20s Good-Minute ticks (${n} intervals)</span><span>Green=Good · Red=Bad · Grey=Unknown gap (never zero-filled)</span></div>`;
   }
 
   function renderDarkHostBarSvg(dh) {
@@ -109,11 +145,14 @@
     return `<svg class="viz-svg viz-svg-bar" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Dark-Host coverage distribution">${segs.join("")}</svg>`;
   }
 
-  function renderSparklineSvg(series, field, axisMax, warnThreshold) {
+  function renderSparklineSvg(series, field, axisMax, warnThreshold, badThreshold, unit) {
     const safeAxis = Math.max(1, num(axisMax, 100));
+    const safeWarn = Math.min(safeAxis, Math.max(0, num(warnThreshold, safeAxis * 0.5)));
+    const safeBad = Math.min(safeAxis, Math.max(safeWarn, num(badThreshold, safeAxis * 0.8)));
+    const u = unit || "%";
     const W = 360;
-    const H = 68;
-    const padL = 28;
+    const H = 74;
+    const padL = 30;
     const padR = 8;
     const padT = 8;
     const padB = 14;
@@ -127,7 +166,11 @@
       return padT + plotH - (clamped / safeAxis) * plotH;
     };
 
-    const yThresh = yFor(warnThreshold).toFixed(1);
+    const yWarn = yFor(safeWarn);
+    const yBad = yFor(safeBad);
+    const badZoneH = Math.max(0, yBad - padT);
+    const warnZoneH = Math.max(0, yWarn - yBad);
+
     const segments = [];
     let curSeg = [];
     const gapRects = [];
@@ -154,41 +197,43 @@
     });
     if (curSeg.length > 0) segments.push(curSeg);
 
-    const breach = lastPt && lastPt.v >= warnThreshold;
-    const lineCls = breach ? "spark-line-bad" : "spark-line";
+    const breach = lastPt && lastPt.v >= safeBad;
     const dotCls = breach ? "spark-dot-bad" : "spark-dot";
     const linesHtml = segments
       .filter((seg) => seg.length >= 2)
-      .map((seg) => `<polyline points="${seg.join(" ")}" class="${lineCls}" />`)
+      .map((seg) => `<polyline points="${seg.join(" ")}" class="spark-line" />`)
       .join("");
     const dotHtml = lastPt
-      ? `<circle cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="3" class="${dotCls}" />`
+      ? `<circle cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="3.5" class="${dotCls}" />`
       : "";
     const ovHtml = hasOverflow
-      ? `<text x="${W - padR}" y="${padT + 8}" text-anchor="end" class="svg-label-warn">OVERFLOW</text>`
+      ? `<text x="${W - padR}" y="${padT + 9}" text-anchor="end" class="svg-label-warn">OVERFLOW (&gt;${esc(safeAxis)}${esc(u)})</text>`
       : "";
 
-    return `<svg class="viz-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(field)} fixed-axis sparkline">
+    return `<svg class="viz-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(field)} fixed-axis sparkline with shaded threshold zones">
+      <rect x="${padL}" y="${padT}" width="${plotW}" height="${badZoneH.toFixed(1)}" class="svg-bad-zone" />
+      <rect x="${padL}" y="${yBad.toFixed(1)}" width="${plotW}" height="${warnZoneH.toFixed(1)}" class="svg-warn-zone" />
       ${gapRects.join("")}
       <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" class="svg-axis" />
       <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" class="svg-axis" />
-      <line x1="${padL}" y1="${yThresh}" x2="${W - padR}" y2="${yThresh}" class="svg-thresh" />
+      <line x1="${padL}" y1="${yWarn.toFixed(1)}" x2="${W - padR}" y2="${yWarn.toFixed(1)}" class="svg-thresh" />
+      <line x1="${padL}" y1="${yBad.toFixed(1)}" x2="${W - padR}" y2="${yBad.toFixed(1)}" class="svg-thresh-bad" />
       <text x="${padL - 3}" y="${padT + 4}" text-anchor="end" class="svg-label">${esc(safeAxis)}</text>
       <text x="${padL - 3}" y="${padT + plotH}" text-anchor="end" class="svg-label">0</text>
-      <text x="${W - padR}" y="${H - 2}" text-anchor="end" class="svg-label">axis 0..${esc(safeAxis)}%</text>
+      <text x="${W - padR}" y="${H - 2}" text-anchor="end" class="svg-label">fixed 0..${esc(safeAxis)}${esc(u)} · warn ${esc(safeWarn)} / imp ${esc(safeBad)}</text>
       ${linesHtml}
       ${dotHtml}
       ${ovHtml}
     </svg>`;
   }
 
-  function renderRibbonSvg(label, r, unit) {
+  function renderRibbonSvg(label, r, unit, warnVal, badVal) {
     if (!r || r.p50 == null) {
       return `<div><strong>${esc(label)}</strong>: <em>UNKNOWN</em></div>`;
     }
     const axisMax = Math.max(1, num(r.axis_max, 100));
     const W = 420;
-    const H = 50;
+    const H = 54;
     const padL = 12;
     const padR = 14;
     const trackW = W - padL - padR;
@@ -198,6 +243,8 @@
     const x95 = Math.max(x50, xFor(r.p95));
     const x99 = Math.max(x95, xFor(r.p99));
     const xMax = xFor(r.max);
+    const xWarn = warnVal != null ? xFor(warnVal) : null;
+    const xBad = badVal != null ? xFor(badVal) : null;
     const midX = padL + trackW / 2;
     const midLabel = axisMax % 2 === 0 ? String(axisMax / 2) : (axisMax / 2).toFixed(1);
 
@@ -205,17 +252,29 @@
     const ovCap = r.overflow
       ? `<rect x="${(W - padR - 4).toFixed(1)}" y="11" width="6" height="16" class="ribbon-overflow-cap"><title>Max ${esc(r.max)} exceeds fixed axis ${esc(axisMax)}</title></rect>`
       : "";
+    const badZone = xBad != null
+      ? `<rect x="${xBad.toFixed(1)}" y="10" width="${Math.max(0, padL + trackW - xBad).toFixed(1)}" height="18" class="svg-bad-zone" />`
+      : "";
+    const warnLine = xWarn != null
+      ? `<line x1="${xWarn.toFixed(1)}" y1="8" x2="${xWarn.toFixed(1)}" y2="30" class="svg-thresh"><title>Degraded threshold ${esc(warnVal)}${esc(unit)}</title></line>`
+      : "";
+    const badLine = xBad != null
+      ? `<line x1="${xBad.toFixed(1)}" y1="8" x2="${xBad.toFixed(1)}" y2="30" class="svg-thresh-bad"><title>Impaired threshold ${esc(badVal)}${esc(unit)}</title></line>`
+      : "";
 
     const svg = `<svg class="viz-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)} percentile ribbon">
+      ${badZone}
       <rect x="${padL}" y="14" width="${trackW}" height="10" rx="2" class="ribbon-track" />
       <rect x="${x50.toFixed(1)}" y="14" width="${Math.max(2, x95 - x50).toFixed(1)}" height="10" class="ribbon-p50-p95" />
       <rect x="${x95.toFixed(1)}" y="15" width="${Math.max(1, x99 - x95).toFixed(1)}" height="8" class="ribbon-p95-p99" />
       <line x1="${x50.toFixed(1)}" y1="11" x2="${x50.toFixed(1)}" y2="27" class="ribbon-p50-mark" />
+      ${warnLine}
+      ${badLine}
       <circle cx="${xMax.toFixed(1)}" cy="19" r="3.5" class="ribbon-max-mark"><title>Max=${esc(r.max)}${esc(unit)}</title></circle>
       ${ovCap}
-      <text x="${padL}" y="42" class="svg-label">0</text>
-      <text x="${midX.toFixed(1)}" y="42" text-anchor="middle" class="svg-label">${esc(midLabel)}${esc(unit)}</text>
-      <text x="${W - padR}" y="42" text-anchor="end" class="svg-label">${esc(axisMax)}${esc(unit)}</text>
+      <text x="${padL}" y="44" class="svg-label">0</text>
+      <text x="${midX.toFixed(1)}" y="44" text-anchor="middle" class="svg-label">${esc(midLabel)}${esc(unit)}</text>
+      <text x="${W - padR}" y="44" text-anchor="end" class="svg-label">${esc(axisMax)}${esc(unit)}</text>
     </svg>`;
 
     return `<div>
@@ -226,7 +285,7 @@
         <span>P95 <strong>${esc(r.p95)}${esc(unit)}</strong></span>
         <span>P99 <strong>${esc(r.p99)}${esc(unit)}</strong></span>
         <span>Max <strong>${esc(r.max)}${esc(unit)}</strong></span>
-        <span>(axis 0..${esc(axisMax)}${esc(unit)})</span>
+        <span>(fixed 0..${esc(axisMax)}${esc(unit)})</span>
       </div>
     </div>`;
   }
@@ -237,7 +296,9 @@
     }
     const W = 360;
     const H = 18;
-    const threshX = (0.85 * W).toFixed(1);
+    const warnX = (0.70 * W).toFixed(1);
+    const badX = (0.85 * W).toFixed(1);
+    const badZoneW = (0.15 * W).toFixed(1);
     return edges
       .map((e) => {
         const maxCore = Math.max(0, Math.min(100, num(e.cpu_max_core_pct, 0)));
@@ -252,9 +313,11 @@
           </div>
           <svg class="viz-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="NSX Edge DPDK core utilization">
             <rect x="0" y="2" width="${W}" height="14" rx="2" class="edge-bar-bg" />
+            <rect x="${badX}" y="2" width="${badZoneW}" height="14" class="svg-bad-zone" />
             <rect x="0" y="2" width="${maxW}" height="8" class="${maxCls}" />
             <rect x="0" y="10" width="${avgW}" height="6" class="edge-bar-avg" />
-            <line x1="${threshX}" y1="0" x2="${threshX}" y2="${H}" class="svg-thresh-bad" />
+            <line x1="${warnX}" y1="0" x2="${warnX}" y2="${H}" class="svg-thresh" />
+            <line x1="${badX}" y1="0" x2="${badX}" y2="${H}" class="svg-thresh-bad" />
           </svg>
         </div>`;
       })
@@ -335,7 +398,7 @@
   }
 
   async function refresh() {
-    syncWallboardBtn();
+    syncWallboardUi();
     const seq = ++refreshSeq;
     if (activeAbort) {
       activeAbort.abort();
@@ -377,25 +440,42 @@
     if (seq !== refreshSeq) return;
 
     const slo = data.slo || data.fleet_slo || {};
+    const wd = data.watchdog || {};
+    const dh = data.dark_hosts;
+
+    // Band 0 Header: Coverage ("Reporting N of M"), Freshness, Dual Local + UTC Clock
+    if (dh && typeof dh === "object") {
+      const totalH = DARK_BUCKET_ORDER.reduce((acc, k) => acc + Math.max(0, num(dh[k], 0)), 0);
+      const repH = num(dh.reporting, 0) + num(dh.lockdown_limited, 0);
+      document.getElementById("meta-coverage").textContent = `Reporting ${repH} of ${totalH} hosts`;
+    } else {
+      document.getElementById("meta-coverage").textContent = `Host: ${data.host || "single"} (coverage ${slo.coverage_pct ?? 0}%)`;
+    }
+    document.getElementById("meta-freshness").textContent = `Age: ${wd.snapshot_age_sec != null ? wd.snapshot_age_sec + "s" : "n/a"} · 20s grid`;
+    document.getElementById("meta-clock").textContent = formatDualClock(data.ts);
+
     const verdict = slo.verdict || "UNKNOWN";
     const pill = document.getElementById("verdict-pill");
     pill.textContent = verdict;
     pill.className = `pill pill-${verdict}`;
 
+    const confPill = document.getElementById("confidence-pill");
+    confPill.classList.toggle("hidden", !slo.low_confidence);
+
     const reasons = Array.isArray(slo.latest_breach_reasons) ? slo.latest_breach_reasons : [];
     document.getElementById("breach-summary").textContent = reasons.length ? reasons.slice(0, 3).join(" · ") : "";
 
+    const unkPct = slo.unknown_pct != null ? `${esc(slo.unknown_pct)}%` : "0%";
     document.getElementById("slo-metrics").innerHTML = [
       `<div class="kv-card">Yield: <strong>${slo.yield_pct == null ? "UNKNOWN" : esc(slo.yield_pct) + "%"}</strong></div>`,
       `<div class="kv-card">Good min: <strong>${esc(slo.good_minutes)}</strong></div>`,
       `<div class="kv-card">Bad min: <strong>${esc(slo.bad_minutes)}</strong></div>`,
-      `<div class="kv-card">Unknown min: <strong>${esc(slo.unknown_minutes)}</strong></div>`,
+      `<div class="kv-card">Unknown min: <strong>${esc(slo.unknown_minutes)} (${unkPct})</strong></div>`,
       `<div class="kv-card">Coverage: <strong>${esc(slo.coverage_pct)}%</strong></div>`,
     ].join("");
 
     document.getElementById("slo-strip").innerHTML = renderSloStripSvg(data.series);
 
-    const dh = data.dark_hosts;
     document.getElementById("dark-host-bar").innerHTML = renderDarkHostBarSvg(dh);
     document.getElementById("dark-host-strip").innerHTML = dh
       ? DARK_BUCKET_ORDER.filter((k) => k in dh)
@@ -414,11 +494,27 @@
       .map((b) => `<span class="bucket-chip">${esc(b)}</span>`)
       .join("");
 
+    // Hard-limit headroom (one "all clear" line until a hard limit crosses threshold)
+    const hr = data.headroom;
+    const hrEl = document.getElementById("headroom-strip");
+    if (hr && hr.all_clear) {
+      hrEl.className = "headroom-strip";
+      const minFreeTxt = hr.min_datastore_free_pct != null ? `${hr.min_datastore_free_pct}% min datastore free` : "datastores ok";
+      hrEl.textContent = `Hard-limit headroom: All clear (${minFreeTxt} · max VM snapshot age ${hr.max_snapshot_age_hours}h)`;
+    } else if (hr && Array.isArray(hr.warnings)) {
+      hrEl.className = "headroom-strip headroom-warn";
+      hrEl.textContent = `Hard-limit headroom ALERT: ${hr.warnings.join(" · ")}`;
+    } else {
+      hrEl.className = "headroom-strip";
+      hrEl.textContent = "Hard-limit headroom: awaiting datastore/snapshot telemetry";
+    }
+
+    // Bands 2-5 in canonical order: Memory -> CPU -> Storage -> Network
     if (scope === "esx") {
       const psi = data.proxy_psi || {};
       const series = data.series || [];
-      const cpuVal = psi.cpu && psi.cpu.value != null ? `${esc(psi.cpu.value)}%` : "UNKNOWN";
       const memVal = psi.mem && psi.mem.value != null ? `${esc(psi.mem.value)}%` : "UNKNOWN";
+      const cpuVal = psi.cpu && psi.cpu.value != null ? `${esc(psi.cpu.value)}%` : "UNKNOWN";
       const stoVal = psi.storage && psi.storage.value != null ? `${esc(psi.storage.value)}%` : "UNKNOWN";
       const netVal = psi.net && psi.net.value != null ? `${esc(psi.net.value)}%` : "UNKNOWN";
 
@@ -431,7 +527,10 @@
         : "NUMA local: n/a";
       const lunMeta = (data.luns || [])
         .slice(0, 3)
-        .map((l) => `${esc(l.lun_id)} (paths=${esc(l.paths_active)}/${esc(l.paths_dead)} dead)`)
+        .map(
+          (l) =>
+            `${esc(l.lun_id)}: R ${esc(l.gavg_read_ms)}ms / W ${esc(l.gavg_write_ms)}ms (mean GAVG; DAVG ${esc(l.davg_read_ms)}/${esc(l.davg_write_ms)}ms; paths=${esc(l.paths_active)}/${esc(l.paths_dead)} dead)`
+        )
         .join(" · ");
       const nicMeta = (data.nics || [])
         .map((n) => {
@@ -440,31 +539,41 @@
         })
         .join(" · ");
 
+      document.getElementById("mem-panel").innerHTML =
+        `<div class="kpi-headline"><span class="kpi-val">${memVal}</span><span class="kpi-sub">${numa}</span></div>` +
+        renderSparklineSvg(series, "mem", 25, 5, 10, "%");
       document.getElementById("cpu-panel").innerHTML =
         `<div class="kpi-headline"><span class="kpi-val">${cpuVal}</span><span class="kpi-sub">${pcpu}</span></div>` +
-        renderSparklineSvg(series, "cpu", 100, 25) +
-        `<div class="mini-meta">${numa}</div>`;
-      document.getElementById("mem-panel").innerHTML =
-        `<div class="kpi-headline"><span class="kpi-val">${memVal}</span><span class="kpi-sub">Balloon / Swap-in Pressure</span></div>` +
-        renderSparklineSvg(series, "mem", 100, 25);
+        renderSparklineSvg(series, "cpu", 50, 5, 10, "%");
       document.getElementById("storage-panel").innerHTML =
-        `<div class="kpi-headline"><span class="kpi-val">${stoVal}</span><span class="kpi-sub">LUNs: ${esc((data.luns || []).length)}</span></div>` +
-        renderSparklineSvg(series, "storage", 100, 25) +
+        `<div class="kpi-headline"><span class="kpi-val">${stoVal}</span><span class="kpi-sub">LUNs: ${esc((data.luns || []).length)} (read/write means)</span></div>` +
+        renderSparklineSvg(series, "storage", 100, 30, 50, "%") +
         `<div class="mini-meta">${lunMeta || "No active LUNs"}</div>`;
       document.getElementById("net-panel").innerHTML =
         `<div class="kpi-headline"><span class="kpi-val">${netVal}</span><span class="kpi-sub">NICs: ${esc((data.nics || []).length)}</span></div>` +
-        renderSparklineSvg(series, "net", 100, 25) +
+        renderSparklineSvg(series, "net", 100, 70, 85, "%") +
         `<div class="mini-meta">${nicMeta || "No NIC telemetry"}</div>`;
     } else {
       const r = data.ribbons || {};
-      document.getElementById("cpu-panel").innerHTML = renderRibbonSvg("Host CPU Proxy PSI", r.cpu_psi, "%");
-      document.getElementById("mem-panel").innerHTML = renderRibbonSvg("Host Memory Balloon", r.mem_balloon, "%");
-      document.getElementById("storage-panel").innerHTML = renderRibbonSvg("Host Storage Latency", r.storage_ms, "ms");
+      document.getElementById("mem-panel").innerHTML = renderRibbonSvg("Host Memory Balloon % (across hosts)", r.mem_balloon, "%", 5, 10);
+      document.getElementById("cpu-panel").innerHTML = renderRibbonSvg("Host CPU Scheduler Proxy PSI (across hosts)", r.cpu_psi, "%", 5, 10);
+      document.getElementById("storage-panel").innerHTML = renderRibbonSvg("Host Storage Latency — GAVG (mean, across hosts)", r.storage_ms, "ms", 15, 25);
       const edges = (data.nsx && data.nsx.edges) || [];
       document.getElementById("net-panel").innerHTML = renderNsxEdgesSvg(edges);
     }
 
     renderSliceBar(data.slices);
+
+    // Cause-class hypothesis (neutral non-status framing per Guide Finding 1.6)
+    const hyp = data.cause_hypothesis;
+    const hypEl = document.getElementById("hypothesis-box");
+    if (hyp && hyp.cause_class && hyp.cause_class !== "none") {
+      hypEl.classList.remove("hidden");
+      hypEl.innerHTML = `<strong>Cause-class hypothesis:</strong> <code>${esc(hyp.cause_class)}</code> (confidence: ${esc(hyp.confidence)}) — ${esc(hyp.statement)}`;
+    } else {
+      hypEl.classList.add("hidden");
+      hypEl.innerHTML = "";
+    }
 
     const attr = data.attribution;
     if (attr) {
@@ -485,7 +594,7 @@
 
     let hostsHtml = "";
     if (scope === "cluster" && Array.isArray(data.hosts)) {
-      hostsHtml = `<table><thead><tr><th>Host</th><th>Bucket</th><th>CPU PSI</th><th>Storage ms</th><th>Action</th></tr></thead><tbody>${data.hosts
+      hostsHtml = `<table><thead><tr><th>Host</th><th>Bucket</th><th>CPU PSI</th><th>Storage (mean ms)</th><th>Action</th></tr></thead><tbody>${data.hosts
         .map(
           (h) =>
             `<tr><td>${esc(h.esxi_host)}</td><td>${esc(h.dark_bucket)}</td><td>${h.cpu_psi == null ? "UNKNOWN" : esc(h.cpu_psi) + "%"}</td><td>${esc(h.storage_gavg_ms)}</td><td>${wallboard ? "<em>Redacted</em>" : `<button type="button" class="drill-btn" data-host="${esc(h.esxi_host)}">Drill-down</button>`}</td></tr>`
@@ -500,36 +609,57 @@
       btn.addEventListener("click", () => openDrilldown(btn.dataset.host));
     });
 
+    // Band 7: Plain-word Posture Tiles (Lens numbers secondary per Guide Finding 1.2)
     const p = data.posture || data.posture_summary || {};
     const lenses = [
-      ["Lens 2 · Software", p.lens2_software_state],
-      ["Lens 3 · Patch", p.lens3_patch_state],
-      ["Lens 4 · Config", p.lens4_config_state],
-      ["Lens 5 · Security", p.lens5_security_state],
-      ["Lens 6 · Observability", p.lens6_observability_state],
+      ["Out of support", "Lens 2 · Software currency", p.lens2_software_state],
+      ["Unpatched", "Lens 3 · Patch & KEV", p.lens3_patch_state],
+      ["Risky config", "Lens 4 · Configuration", p.lens4_config_state],
+      ["Hardening", "Lens 5 · Security", p.lens5_security_state],
+      ["Blind spots", "Lens 6 · Observability", p.lens6_observability_state],
     ];
     document.getElementById("posture-grid").innerHTML = lenses
-      .map(([name, val]) => `<div class="kv-card"><div>${esc(name)}</div><strong>${esc(val || "UNKNOWN")}</strong></div>`)
+      .map(
+        ([plain, sub, val]) =>
+          `<div class="lens-card"><div class="lens-title">${esc(plain)}</div><div class="lens-num">${esc(sub)}</div><span class="lens-state ${lensClass(val)}">${esc(val || "UNKNOWN")}</span></div>`
+      )
       .join("");
 
-    const wd = data.watchdog || {};
-    document.getElementById("watchdog-panel").innerHTML = `Poll latency: <strong>${esc(wd.poll_latency_sec)}s</strong> · Snapshot age: <strong>${esc(wd.snapshot_age_sec)}s</strong> · 429 shed: <strong>${wd.host_perf_shed ? "ACTIVE" : "OFF"}</strong>`;
+    document.getElementById("watchdog-panel").innerHTML =
+      `Poll latency: <strong>${esc(wd.poll_latency_sec)}s</strong> · Snapshot age: <strong>${esc(wd.snapshot_age_sec)}s</strong> · 429 shed: <strong>${wd.host_perf_shed ? "ACTIVE" : "OFF"}</strong>`;
+
+    // Collapsed Context Row (elastic consumption — non-alerting)
+    const ctx = data.context || {};
+    document.getElementById("context-panel").innerHTML = [
+      `<div class="kv-row">`,
+      `<div class="kv-card">Max host CPU use (elastic): <strong>${ctx.host_cpu_usage_max_pct == null ? "n/a" : esc(ctx.host_cpu_usage_max_pct) + "%"}</strong></div>`,
+      `<div class="kv-card">Max host Mem use (elastic): <strong>${ctx.host_mem_usage_max_pct == null ? "n/a" : esc(ctx.host_mem_usage_max_pct) + "%"}</strong></div>`,
+      `<div class="kv-card">Active vMotions: <strong>${esc(ctx.active_vmotions ?? 0)}</strong></div>`,
+      `<div class="kv-card">Hosts in scope: <strong>${esc(ctx.host_count ?? 0)}</strong></div>`,
+      `</div>`,
+      `<p class="panel-subtitle">${esc(ctx.note || "Elastic consumption context only.")}</p>`,
+    ].join("");
   }
 
   async function openInspector() {
     const res = await fetch("/api/vmware/catalog");
     const cat = await res.json();
     const rows = Object.entries(cat.metrics || {})
-      .map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td>${esc(v.pmid)}</td><td>${esc(v.units)}</td><td>${v.modelled ? "MODELLED" : "NATIVE"}</td><td>${esc(v.formula)}</td></tr>`)
+      .map(
+        ([k, v]) =>
+          `<tr><td><code>${esc(k)}</code></td><td>${esc(v.pmid)}</td><td>${esc(v.subsystem)}</td><td>${esc(v.units)}</td><td>${v.is_mean ? "MEAN" : v.modelled ? "MODELLED" : "NATIVE"}</td><td>${esc(v.formula)}</td></tr>`
+      )
       .join("");
-    document.getElementById("inspector-body").innerHTML = `<table><thead><tr><th>Metric</th><th>PMID</th><th>Units</th><th>Source</th><th>Formula / Rule</th></tr></thead><tbody>${rows}</tbody></table>`;
-    modal.showModal();
+    document.getElementById("inspector-body").innerHTML = `<table><thead><tr><th>Metric</th><th>PMID</th><th>Subsystem</th><th>Units</th><th>Kind</th><th>Formula / Threshold</th></tr></thead><tbody>${rows}</tbody></table>`;
+    inspectorModal.showModal();
   }
 
   winSelect.addEventListener("change", refresh);
   wallboardBtn.addEventListener("click", toggleWallboard);
   document.getElementById("inspector-btn").addEventListener("click", openInspector);
-  document.getElementById("inspector-close").addEventListener("click", () => modal.close());
+  document.getElementById("inspector-close").addEventListener("click", () => inspectorModal.close());
+  document.getElementById("glossary-btn").addEventListener("click", () => glossaryModal.showModal());
+  document.getElementById("glossary-close").addEventListener("click", () => glossaryModal.close());
 
   document.addEventListener("keydown", (e) => {
     if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA")) {
@@ -539,11 +669,13 @@
       const el = document.getElementById(`band-${e.key}`);
       if (el) el.focus();
     } else if (e.key === "t") {
-      const opts = ["5m", "15m", "1h", "6h", "24h"];
+      const opts = ["5m", "15m", "30m", "1h", "3h", "6h", "24h"];
       winSelect.value = opts[(opts.indexOf(winSelect.value) + 1) % opts.length];
       refresh();
     } else if (e.key === "w") {
       toggleWallboard();
+    } else if (e.key === "g") {
+      glossaryModal.showModal();
     } else if (e.key === "?") {
       openInspector();
     }

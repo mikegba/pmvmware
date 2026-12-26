@@ -762,6 +762,81 @@ class VmwareTelemetryHub:
             "mem_balloon": mem_td.ribbon(axis_max=25.0),
         }
 
+    @staticmethod
+    def _headroom_summary(
+        datastores: List[Dict[str, Any]],
+        vms: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Compute hard-limit headroom summary (datastore free % and stale snapshot age)."""
+        free_vals = [float(d["free_pct"]) for d in datastores if d.get("free_pct") is not None]
+        min_free = round(min(free_vals), 1) if free_vals else None
+        inacc = sum(1 for d in datastores if int(d.get("accessible", 1)) == 0)
+        max_snap_sec = max((int(v.get("snapshot_oldest_age_seconds") or 0) for v in vms), default=0)
+        max_snap_hr = round(max_snap_sec / 3600.0, 1)
+        warnings: List[str] = []
+        if inacc > 0:
+            warnings.append(f"{inacc} datastore(s) inaccessible (APD/PDL)")
+        if min_free is not None and min_free < 20.0:
+            warnings.append(f"min datastore free space {min_free}% (<20% threshold)")
+        if max_snap_hr >= 72.0:
+            warnings.append(f"stale VM snapshot age {max_snap_hr}h (>=72h threshold)")
+        return {
+            "all_clear": len(warnings) == 0,
+            "min_datastore_free_pct": min_free,
+            "inaccessible_datastores": inacc,
+            "max_snapshot_age_hours": max_snap_hr,
+            "warnings": warnings,
+        }
+
+    @staticmethod
+    def _context_summary(
+        host_rows: List[Dict[str, Any]],
+        clusters: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Elastic consumption summary for the collapsed Context row (non-alerting)."""
+        cpu_vals = [float(h["cpu_usage_pct"]) for h in host_rows if h.get("cpu_usage_pct") is not None]
+        mem_vals = [float(h["mem_usage_pct"]) for h in host_rows if h.get("mem_usage_pct") is not None]
+        return {
+            "note": "Elastic consumption context only — never triggers Lens 1 impact verdicts on its own.",
+            "host_cpu_usage_max_pct": round(max(cpu_vals), 1) if cpu_vals else None,
+            "host_mem_usage_max_pct": round(max(mem_vals), 1) if mem_vals else None,
+            "active_vmotions": sum(int(c.get("drs_active_vmotions") or 0) for c in clusters),
+            "host_count": len(host_rows),
+        }
+
+    @staticmethod
+    def _cause_hypothesis(
+        breach_reasons: List[str],
+        attribution: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Phrase cause class as an evidence-backed hypothesis (Guide Finding 1.6)."""
+        joined = " ".join(breach_reasons).lower()
+        if not breach_reasons:
+            return {"cause_class": "none", "confidence": "n/a", "statement": "No active impact hypothesis."}
+        if any(tok in joined for tok in ("all_paths_down", "inaccessible", "isolated", "dpdk", "bfd", "bgp", "uplink", "control_plane", "vsan_congestion")):
+            return {
+                "cause_class": "transient_fault",
+                "confidence": "medium-high",
+                "statement": "Hypothesis: likely transient fault or shared infrastructure failure (verify storage fabric / NSX Edge / vSAN evidence below).",
+            }
+        if any(tok in joined for tok in ("cpu_ready", "cpu_costop", "mem_balloon", "mem_swapin", "host_memory_state")):
+            if attribution and attribution.get("classification") == "CORRELATED_COHORT_INCIDENT":
+                return {
+                    "cause_class": "insufficient_resource",
+                    "confidence": "medium",
+                    "statement": "Hypothesis: likely insufficient host/cluster resource across a shared cohort (check Top-K VMs and cohort factors).",
+                }
+            return {
+                "cause_class": "unsupportable_workload",
+                "confidence": "medium",
+                "statement": "Hypothesis: likely unsupportable workload or noisy-neighbor VM contention (check Top-K VMs by CPU Ready / Co-Stop / Swap-in).",
+            }
+        return {
+            "cause_class": "insufficient_resource",
+            "confidence": "low",
+            "statement": "Hypothesis: resource contention under investigation (inspect subsystem rows and Top-K culprits).",
+        }
+
     def get_esx_snapshot(self, host: Optional[str] = None, window: str = "15m") -> Dict[str, Any]:
         with self._lock:
             raw = self._latest_raw or {}
@@ -780,12 +855,18 @@ class VmwareTelemetryHub:
             slo_summary = engine.summarize_window(window) if engine else VmwareSloEngine().summarize_window(window)
             psi_vals, _ = compute_proxy_psi(selected or {})
             luns = [l for l in (raw.get("luns") or []) if l.get("esxi_host") == fqdn]
+            host_vms = [v for v in (raw.get("vms") or []) if v.get("esxi_host") == fqdn]
+            host_ds = [d for d in (raw.get("datastores") or []) if d.get("datastore_id") == (selected or {}).get("datastore_id")]
+            slo_keys = ("verdict", "good_minutes", "bad_minutes", "unknown_minutes", "yield_pct", "coverage_pct", "unknown_pct", "low_confidence", "latest_breach_reasons")
             return {
                 "schema": "pmvmware.esx.v1",
                 "ts": int(raw.get("bucket_ts") or time.time()),
                 "host": fqdn,
+                "cluster_id": (selected or {}).get("cluster_id"),
+                "site": (selected or {}).get("site"),
                 "window": window,
-                "slo": {k: slo_summary[k] for k in ("verdict", "good_minutes", "bad_minutes", "unknown_minutes", "yield_pct", "coverage_pct", "latest_breach_reasons")},
+                "slo": {k: slo_summary[k] for k in slo_keys},
+                "cause_hypothesis": self._cause_hypothesis(slo_summary.get("latest_breach_reasons") or []),
                 "proxy_psi": {
                     res: {"value": psi_vals[res], "source": "MODELLED"}
                     for res in ("cpu", "mem", "storage", "net")
@@ -795,6 +876,8 @@ class VmwareTelemetryHub:
                 "numa_local_pct": list((selected or {}).get("numa_local_mem_pct") or []),
                 "nics": list((selected or {}).get("nics") or []),
                 "luns": luns,
+                "headroom": self._headroom_summary(host_ds, host_vms),
+                "context": self._context_summary([selected] if selected else [], []),
                 "posture": dict(self._latest_posture_flat),
                 "watchdog": {
                     "poll_latency_sec": float(raw.get("vcenter_poll_latency_sec") or 0.0),
@@ -829,14 +912,19 @@ class VmwareTelemetryHub:
                 excluded_entity_ids=self._latest_maint_ids,
             )
             cl_ds = [d for d in (raw.get("datastores") or []) if d.get("cluster_id") == cid]
+            cl_vms = [v for v in (raw.get("vms") or []) if v.get("cluster_id") == cid]
+            slo_keys = ("verdict", "good_minutes", "bad_minutes", "unknown_minutes", "yield_pct", "coverage_pct", "unknown_pct", "low_confidence", "latest_breach_reasons")
             return {
                 "schema": "pmvmware.cluster.v1",
                 "ts": int(raw.get("bucket_ts") or time.time()),
                 "cluster_id": cid,
                 "window": window,
-                "slo": {k: slo_summary[k] for k in ("verdict", "good_minutes", "bad_minutes", "unknown_minutes", "yield_pct", "coverage_pct", "latest_breach_reasons")},
+                "slo": {k: slo_summary[k] for k in slo_keys},
+                "cause_hypothesis": self._cause_hypothesis(slo_summary.get("latest_breach_reasons") or [], attr),
                 "series": slo_summary["series"],
                 "dark_hosts": dark.to_dict(),
+                "headroom": self._headroom_summary(cl_ds, cl_vms),
+                "context": self._context_summary(cl_hosts, [cl] if cl else []),
                 "ha": {
                     "enabled": bool((cl or {}).get("ha_enabled", True)),
                     "failover_deficit": int((cl or {}).get("ha_failover_deficit") or 0),
@@ -904,13 +992,17 @@ class VmwareTelemetryHub:
                 excluded_entity_ids=self._latest_maint_ids,
             )
             nsx = raw.get("nsx") or {}
+            slo_keys = ("verdict", "good_minutes", "bad_minutes", "unknown_minutes", "yield_pct", "coverage_pct", "unknown_pct", "low_confidence", "latest_breach_reasons")
             return {
                 "schema": "pmfleet.summary.v1",
                 "ts": int(raw.get("bucket_ts") or time.time()),
                 "window": window,
-                "fleet_slo": {k: slo_summary[k] for k in ("verdict", "good_minutes", "bad_minutes", "unknown_minutes", "yield_pct", "coverage_pct", "latest_breach_reasons")},
+                "fleet_slo": {k: slo_summary[k] for k in slo_keys},
+                "cause_hypothesis": self._cause_hypothesis(slo_summary.get("latest_breach_reasons") or [], attr),
                 "series": slo_summary["series"],
                 "dark_hosts": dark.to_dict(),
+                "headroom": self._headroom_summary(list(raw.get("datastores") or []), list(raw.get("vms") or [])),
+                "context": self._context_summary(filtered_hosts, list(raw.get("clusters") or [])),
                 "ribbons": self._ribbons_for_hosts(filtered_hosts),
                 "attribution": attr,
                 "slices": self._bitmap.available_slices(),

@@ -190,8 +190,8 @@ class TestArchiveReplayAndScopedMetrics(unittest.TestCase):
             # Default scope is esx -> must emit MODELLED proxy_psi metrics!
             st_esx, body_esx = _fetch("/metrics")
             self.assertEqual(st_esx, 200)
-            self.assertIn('pmvmware_proxy_psi_pct{scope="esx",cluster_id="all",resource="cpu",source="MODELLED"}', body_esx)
-            self.assertIn('pmvmware_slo_bad_minutes_total{scope="esx",cluster_id="all"}', body_esx)
+            self.assertIn('pmvmware_proxy_psi_pct{scope="esx",cluster_id="cl-m2-core-01",resource="cpu",source="MODELLED"}', body_esx)
+            self.assertIn('pmvmware_slo_bad_minutes_total{scope="esx",cluster_id="cl-m2-core-01"}', body_esx)
 
             # Cluster scope -> emits cluster-scoped HA deficit and dark_hosts
             st_cl, body_cl = _fetch("/metrics?scope=cluster&cluster=cl-m2-core-01")
