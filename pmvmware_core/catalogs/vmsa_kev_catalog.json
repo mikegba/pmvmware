@@ -1,0 +1,21 @@
+{
+  "schema": "pmvmware.vmsa_kev.v1",
+  "advisories": [
+    {
+      "id": "VMSA-2024-0006",
+      "cve": "CVE-2024-22252",
+      "kev": true,
+      "product": "ESXi",
+      "fixed_min_build": 23305546,
+      "severity": "critical"
+    },
+    {
+      "id": "VMSA-2024-0013",
+      "cve": "CVE-2024-37085",
+      "kev": true,
+      "product": "ESXi",
+      "fixed_min_build": 23794027,
+      "severity": "high"
+    }
+  ]
+}

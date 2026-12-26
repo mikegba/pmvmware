@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pmvmware"
+version = "0.1.0"
+description = "Impact-first VMware vSphere and NSX observability suite (pmesx, pmvmcluster, pmvmfleet) over PCP PMAPI"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+pmesx = "pmvmware_core.cli:main_esx"
+pmvmcluster = "pmvmware_core.cli:main_cluster"
+pmvmfleet = "pmvmware_core.cli:main_fleet"
+pmvmware = "pmvmware_core.cli:main_combined"
+
+[tool.setuptools.packages.find]
+include = ["pmvmware_core*"]
+
+[tool.setuptools.package-data]
+pmvmware_core = ["ui/*", "catalogs/*.json"]

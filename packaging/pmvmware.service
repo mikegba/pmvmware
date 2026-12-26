@@ -1,0 +1,19 @@
+[Unit]
+Description=pmvmware Impact-First VMware & NSX Observability Server
+After=network-online.target pmproxy.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pcp
+Group=pcp
+WorkingDirectory=/opt/pmvmware
+ExecStart=/usr/bin/python3 -m pmvmware_core --serve all --bind 127.0.0.1 --port 8780 --pmproxy-url http://127.0.0.1:44322 --inventory-file /etc/pmvmware/inventory.json --headless
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

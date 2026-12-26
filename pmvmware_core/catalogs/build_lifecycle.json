@@ -1,0 +1,25 @@
+{
+  "schema": "pmvmware.lifecycle.v1",
+  "builds": {
+    "24280767": {
+      "product": "ESXi 8.0 U3b",
+      "state": "Current",
+      "eos_date": "2027-10-11"
+    },
+    "23794027": {
+      "product": "ESXi 8.0 U3",
+      "state": "Current",
+      "eos_date": "2027-10-11"
+    },
+    "23305546": {
+      "product": "ESXi 8.0 U2b",
+      "state": "Lagging",
+      "eos_date": "2027-10-11"
+    },
+    "21424296": {
+      "product": "ESXi 7.0 U3l",
+      "state": "End of life",
+      "eos_date": "2025-10-02"
+    }
+  }
+}

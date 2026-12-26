@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pmvmware — VMware &amp; NSX Impact-First Observability</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong id="scope-title">pmvmware</strong>
+      <nav class="scope-nav" aria-label="Scopes">
+        <a href="/esx" data-scope="esx">pmesx (/esx)</a>
+        <a href="/cluster" data-scope="cluster">pmvmcluster (/cluster)</a>
+        <a href="/fleet" data-scope="fleet">pmvmfleet (/fleet)</a>
+      </nav>
+    </div>
+    <div class="controls">
+      <label>Window
+        <select id="window-select">
+          <option value="5m">5m</option>
+          <option value="15m" selected>15m</option>
+          <option value="1h">1h</option>
+          <option value="6h">6h</option>
+          <option value="24h">24h</option>
+        </select>
+      </label>
+      <button id="wallboard-btn" type="button">Wallboard (w)</button>
+      <button id="inspector-btn" type="button">PCP -T Inspector (?)</button>
+    </div>
+  </header>
+
+  <main class="grid-9band">
+    <section id="band-1" class="band band-wide" tabindex="0">
+      <div class="band-head"><h2>Band 1 · Verdict &amp; 20s Good-Minute SLO</h2><span id="verdict-pill" class="pill">LOADING</span></div>
+      <div id="slo-metrics" class="kv-row"></div>
+      <div id="dark-host-strip" class="dark-strip"></div>
+      <div id="control-badges" class="badge-row"></div>
+    </section>
+
+    <section id="band-2" class="band" tabindex="0">
+      <div class="band-head"><h2>Band 2 · CPU Scheduler Proxy PSI</h2><span class="tag-modelled">MODELLED</span></div>
+      <div id="cpu-panel" class="panel-body"></div>
+    </section>
+
+    <section id="band-3" class="band" tabindex="0">
+      <div class="band-head"><h2>Band 3 · Memory Reclaim Proxy PSI</h2><span class="tag-modelled">MODELLED</span></div>
+      <div id="mem-panel" class="panel-body"></div>
+    </section>
+
+    <section id="band-4" class="band" tabindex="0">
+      <div class="band-head"><h2>Band 4 · Storage &amp; vSAN Proxy PSI</h2><span class="tag-modelled">MODELLED</span></div>
+      <div id="storage-panel" class="panel-body"></div>
+    </section>
+
+    <section id="band-5" class="band" tabindex="0">
+      <div class="band-head"><h2>Band 5 · Network &amp; NSX Datapath</h2><span class="tag-live">20s GRID</span></div>
+      <div id="net-panel" class="panel-body"></div>
+    </section>
+
+    <section id="band-6" class="band band-wide" tabindex="0">
+      <div class="band-head"><h2>Band 6 · Cohort Attribution &amp; Top-K Culprits</h2></div>
+      <div id="attribution-box" class="panel-body"></div>
+      <div id="culprits-table" class="panel-body"></div>
+      <div id="drilldown-drawer" class="drawer hidden"></div>
+    </section>
+
+    <section id="band-7" class="band band-wide" tabindex="0">
+      <div class="band-head"><h2>Band 7 · Six-Lens Posture (What Hurts Next)</h2></div>
+      <div id="posture-grid" class="lens-grid"></div>
+    </section>
+
+    <section id="band-8" class="band" tabindex="0">
+      <div class="band-head"><h2>Band 8 · Telemetry Watchdog</h2></div>
+      <div id="watchdog-panel" class="panel-body"></div>
+    </section>
+
+    <section id="band-9" class="band" tabindex="0">
+      <div class="band-head"><h2>Band 9 · PCP -T Inspector &amp; Envelopes</h2></div>
+      <div id="export-panel" class="panel-body">
+        <a href="/metrics" target="_blank">Plane A OpenMetrics (/metrics)</a> ·
+        <a href="/api/fleet/summary" target="_blank">Federation JSON (/api/fleet/summary)</a> ·
+        <a href="/api/vmware/posture" target="_blank">Plane C Posture (/api/vmware/posture)</a>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="inspector-modal">
+    <div class="modal-head">
+      <h3>PCP -T Metric &amp; MODELLED Formula Inspector</h3>
+      <button id="inspector-close" type="button">Close</button>
+    </div>
+    <div id="inspector-body"></div>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
