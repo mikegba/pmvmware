@@ -102,6 +102,365 @@ class VmwareTelemetryHub:
         self._ingest_raw(raw)
         return raw
 
+    @staticmethod
+    def _inst_map(val: Any) -> Dict[str, Any]:
+        return val if isinstance(val, dict) else {}
+
+    def _hydrate_vcenter_metrics(
+        self,
+        vc: Mapping[str, Any],
+        target: str,
+        tags: Mapping[str, str],
+        raw: Dict[str, Any],
+        seen_host_ids: set[str],
+        seen_cluster_ids: set[str],
+        seen_ds_ids: set[str],
+    ) -> None:
+        if vc.get("nextgen_vmware_vcenter.api.responding") is None:
+            return
+        im = self._inst_map
+        raw["vcenter_responding"] = int(vc["nextgen_vmware_vcenter.api.responding"] or 0)
+        raw["vcenter_poll_latency_sec"] = float(vc.get("nextgen_vmware_vcenter.poll.latency_sec") or 0.0)
+        raw["vcenter_snapshot_age_sec"] = float(vc.get("nextgen_vmware_vcenter.poll.snapshot_age_sec") or 0.0)
+        raw["host_perf_shed"] = bool(vc.get("nextgen_vmware_vcenter.poll.host_perf_shed"))
+        raw["cert_expiry_days"] = vc.get("nextgen_vmware_vcenter.posture.cert_expiry_days")
+        raw["active_alarms_red"] = int(vc.get("nextgen_vmware_vcenter.posture.active_alarms_red") or 0)
+
+        h_cpu = im(vc.get("nextgen_vmware_vcenter.host.cpu.usage_percent"))
+        h_ready = im(vc.get("nextgen_vmware_vcenter.host.cpu.ready_pct"))
+        h_costop = im(vc.get("nextgen_vmware_vcenter.host.cpu.costop_pct"))
+        h_mem = im(vc.get("nextgen_vmware_vcenter.host.mem.usage_percent"))
+        h_conn = im(vc.get("nextgen_vmware_vcenter.host.connection_state"))
+        h_maint = im(vc.get("nextgen_vmware_vcenter.host.maintenance_mode"))
+        h_sku = im(vc.get("nextgen_vmware_vcenter.host.hardware.sku"))
+        h_build = im(vc.get("nextgen_vmware_vcenter.host.build"))
+        h_cl = im(vc.get("nextgen_vmware_vcenter.host.cluster"))
+        h_fdm = im(vc.get("nextgen_vmware_vcenter.host.ha_fdm_state"))
+        vc_id = tags.get("vcenter_id") or target
+
+        # Per-host vSAN congestion max across mem/slab/ssd/log/comp
+        vsan_cong_maps = [
+            im(vc.get(f"nextgen_vmware_vcenter.vsan.host.congestion.{kind}"))
+            for kind in ("mem", "slab", "ssd", "log", "comp")
+        ]
+
+        for h_inst in sorted(set(h_cpu.keys()) | set(h_conn.keys())):
+            eid_key = f"{vc_id}::{h_inst}"
+            if eid_key in seen_host_ids:
+                continue
+            seen_host_ids.add(eid_key)
+            htags = self._pmapi_pool._allowlist.tags_for(h_inst) if self._pmapi_pool else {}
+            cong_max = max((int(m.get(h_inst) or 0) for m in vsan_cong_maps), default=0)
+            raw["hosts"].append(
+                {
+                    "entity_id": eid_key,
+                    "esxi_host": h_inst,
+                    "cluster_id": str(h_cl.get(h_inst) or htags.get("cluster_id") or "default"),
+                    "vcenter_id": vc_id,
+                    "datastore_id": htags.get("datastore_id", ""),
+                    "nsx_tn_id": htags.get("nsx_tn_id", ""),
+                    "nsx_edge": htags.get("nsx_edge", ""),
+                    "uplink": htags.get("uplink", ""),
+                    "hardware_sku": str(h_sku.get(h_inst) or "unknown"),
+                    "esxi_build": str(h_build.get(h_inst) or ""),
+                    "site": htags.get("site") or tags.get("site", ""),
+                    "connection_state": str(h_conn.get(h_inst) or "connected"),
+                    "maintenance_mode": bool(h_maint.get(h_inst)),
+                    "esxi_responding": 1,
+                    "esxi_direct_available": self._pmapi_pool._allowlist.is_allowed(h_inst) if self._pmapi_pool else False,
+                    "lockdown_mode": False,
+                    "ssh_enabled": False,
+                    "ha_fdm_state": int(h_fdm.get(h_inst) or 0),
+                    "snapshot_age_sec": raw["vcenter_snapshot_age_sec"],
+                    "poll_consecutive_failures": int(vc.get("nextgen_vmware_vcenter.poll.consecutive_failures") or 0),
+                    "host_perf_shed": raw["host_perf_shed"],
+                    "cpu_usage_pct": h_cpu.get(h_inst),
+                    "cpu_ready_pct": h_ready.get(h_inst),
+                    "cpu_costop_pct": h_costop.get(h_inst),
+                    "mem_usage_pct": h_mem.get(h_inst),
+                    "vsan_congestion_max": cong_max,
+                    "storage_gavg_ms": None,
+                    "storage_total_iops": None,
+                }
+            )
+
+        cl_ha_en = im(vc.get("nextgen_vmware_vcenter.cluster.ha.enabled"))
+        cl_def = im(vc.get("nextgen_vmware_vcenter.cluster.ha.failover_deficit"))
+        cl_iso = im(vc.get("nextgen_vmware_vcenter.cluster.ha.isolated_hosts"))
+        cl_hb = im(vc.get("nextgen_vmware_vcenter.cluster.ha.heartbeat_datastores"))
+        cl_drs = im(vc.get("nextgen_vmware_vcenter.cluster.drs.score_pct"))
+        cl_vmot = im(vc.get("nextgen_vmware_vcenter.cluster.drs.vmotion.active"))
+        cl_vsan = im(vc.get("nextgen_vmware_vcenter.vsan.cluster.enabled"))
+        cl_vsan_st = im(vc.get("nextgen_vmware_vcenter.vsan.cluster.health_status"))
+        cl_resync_obj = im(vc.get("nextgen_vmware_vcenter.vsan.cluster.resync.objects"))
+        cl_resync_eta = im(vc.get("nextgen_vmware_vcenter.vsan.cluster.resync.eta_sec"))
+        for cid in sorted(set(cl_ha_en.keys()) | set(cl_def.keys())):
+            if cid in seen_cluster_ids:
+                continue
+            seen_cluster_ids.add(cid)
+            cl_cong = max((int(h.get("vsan_congestion_max") or 0) for h in raw["hosts"] if h.get("cluster_id") == cid), default=0)
+            raw["clusters"].append(
+                {
+                    "cluster_id": cid,
+                    "vcenter_id": vc_id,
+                    "ha_enabled": bool(cl_ha_en.get(cid, 1)),
+                    "ha_failover_deficit": int(cl_def.get(cid) or 0),
+                    "ha_isolated_hosts": int(cl_iso.get(cid) or 0),
+                    "ha_heartbeat_datastores": int(cl_hb.get(cid) if cl_hb.get(cid) is not None else 2),
+                    "drs_enabled": True,
+                    "drs_score_pct": cl_drs.get(cid),
+                    "drs_active_vmotions": int(cl_vmot.get(cid) or 0),
+                    "vsan_enabled": bool(cl_vsan.get(cid)),
+                    "vsan_health_status": str(cl_vsan_st.get(cid) or "green"),
+                    "vsan_resync_objects": int(cl_resync_obj.get(cid) or 0),
+                    "vsan_resync_eta_sec": int(cl_resync_eta.get(cid) or 0),
+                    "vsan_congestion_max": cl_cong,
+                }
+            )
+
+        ds_acc = im(vc.get("nextgen_vmware_vcenter.datastore.accessible"))
+        ds_cap = im(vc.get("nextgen_vmware_vcenter.datastore.capacity_bytes"))
+        ds_free = im(vc.get("nextgen_vmware_vcenter.datastore.free_bytes"))
+        for dsid in sorted(set(ds_acc.keys()) | set(ds_cap.keys())):
+            if dsid in seen_ds_ids:
+                continue
+            seen_ds_ids.add(dsid)
+            cap = int(ds_cap.get(dsid) or 0)
+            free = int(ds_free.get(dsid) or 0)
+            raw["datastores"].append(
+                {
+                    "datastore_id": dsid,
+                    "cluster_id": tags.get("cluster_id", "default"),
+                    "type": "shared",
+                    "accessible": int(ds_acc.get(dsid) if ds_acc.get(dsid) is not None else 1),
+                    "capacity_bytes": cap,
+                    "free_bytes": free,
+                    "free_pct": round(free / cap * 100.0, 2) if cap > 0 else 100.0,
+                }
+            )
+
+    def _hydrate_nsx_metrics(
+        self,
+        nsx_m: Mapping[str, Any],
+        raw: Dict[str, Any],
+        seen_edge_ids: set[str],
+    ) -> None:
+        if nsx_m.get("nextgen_vmware_nsx.api.responding") is None:
+            return
+        im = self._inst_map
+        raw["nsx"]["control_plane_status"] = str(
+            nsx_m.get("nextgen_vmware_nsx.cluster.control_plane.status_label") or "UP"
+        )
+        raw["nsx"]["bfd_tunnels_up"] = int(nsx_m.get("nextgen_vmware_nsx.fabric.bfd.tunnels_up") or 0)
+        raw["nsx"]["bfd_tunnels_down"] = int(nsx_m.get("nextgen_vmware_nsx.fabric.bfd.tunnels_down") or 0)
+        bgp_est = im(nsx_m.get("nextgen_vmware_nsx.routing.bgp.neighbor.established"))
+        raw["nsx"]["bgp_peers_down"] = sum(1 for v in bgp_est.values() if int(v or 0) == 0)
+
+        tn_fqdn = im(nsx_m.get("nextgen_vmware_nsx.transport_node.host_fqdn"))
+        tn_ccid = im(nsx_m.get("nextgen_vmware_nsx.transport_node.compute_collection_id"))
+        tn_st = im(nsx_m.get("nextgen_vmware_nsx.transport_node.status_label"))
+        for tn_id in sorted(set(tn_st.keys()) | set(tn_fqdn.keys())):
+            raw["nsx"]["transport_nodes"][tn_id] = {
+                "host_fqdn": str(tn_fqdn.get(tn_id) or ""),
+                "compute_collection_id": str(tn_ccid.get(tn_id) or ""),
+                "status_label": str(tn_st.get(tn_id) or "UP"),
+            }
+
+        edge_max = im(nsx_m.get("nextgen_vmware_nsx.edge.node.datapath.cpu_max_core_pct"))
+        edge_avg = im(nsx_m.get("nextgen_vmware_nsx.edge.node.datapath.cpu_avg_core_pct"))
+        edge_mem = im(nsx_m.get("nextgen_vmware_nsx.edge.node.mem_used_pct"))
+        for eid in sorted(edge_max.keys()):
+            if eid in seen_edge_ids:
+                continue
+            seen_edge_ids.add(eid)
+            raw["nsx"]["edges"].append(
+                {
+                    "edge_id": eid,
+                    "cpu_max_core_pct": float(edge_max.get(eid) or 0.0),
+                    "cpu_avg_core_pct": float(edge_avg.get(eid) or 0.0),
+                    "mem_used_pct": float(edge_mem.get(eid) or 0.0),
+                }
+            )
+
+    def _extract_esxi_entities(
+        self,
+        esx_m: Mapping[str, Any],
+        target: str,
+        tags: Mapping[str, str],
+    ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Parse per-VM, per-LUN, and per-NIC records from a 428 ESXi fetch."""
+        im = self._inst_map
+        cid = tags.get("cluster_id", "")
+
+        vm_ready = im(esx_m.get("nextgen_vmware_esxi.vm.cpu.ready_pct"))
+        vm_costop = im(esx_m.get("nextgen_vmware_esxi.vm.cpu.costop_pct"))
+        vm_riops = im(esx_m.get("nextgen_vmware_esxi.vm.storage.read_iops"))
+        vm_wiops = im(esx_m.get("nextgen_vmware_esxi.vm.storage.write_iops"))
+        vm_rxdrop = im(esx_m.get("nextgen_vmware_esxi.vm.net.rx_dropped"))
+        vm_txdrop = im(esx_m.get("nextgen_vmware_esxi.vm.net.tx_dropped"))
+        vm_scnt = im(esx_m.get("nextgen_vmware_esxi.vm.snapshot.count"))
+        vm_sage = im(esx_m.get("nextgen_vmware_esxi.vm.snapshot.oldest_age_seconds"))
+        vm_ds = im(esx_m.get("nextgen_vmware_esxi.vm.datastore"))
+        vms: List[Dict[str, Any]] = []
+        all_vids = sorted(
+            set().union(vm_ready, vm_costop, vm_riops, vm_wiops, vm_rxdrop, vm_txdrop, vm_scnt, vm_sage, vm_ds)
+        )
+        for vid in all_vids:
+            vms.append(
+                {
+                    "vm_id": vid,
+                    "vm_name": vid,
+                    "esxi_host": target,
+                    "cluster_id": cid,
+                    "cpu_ready_pct": float(vm_ready.get(vid) or 0.0),
+                    "cpu_costop_pct": float(vm_costop.get(vid) or 0.0),
+                    "storage_read_iops": float(vm_riops.get(vid) or 0.0),
+                    "storage_write_iops": float(vm_wiops.get(vid) or 0.0),
+                    "net_rx_dropped": float(vm_rxdrop.get(vid) or 0.0),
+                    "net_tx_dropped": float(vm_txdrop.get(vid) or 0.0),
+                    "snapshot_count": int(vm_scnt.get(vid) or 0),
+                    "snapshot_oldest_age_seconds": int(vm_sage.get(vid) or 0),
+                    "datastore": str(vm_ds.get(vid) or ""),
+                }
+            )
+
+        l_davg_r = im(esx_m.get("nextgen_vmware_esxi.storage.lun.davg_read_ms"))
+        l_davg_w = im(esx_m.get("nextgen_vmware_esxi.storage.lun.davg_write_ms"))
+        l_kavg_r = im(esx_m.get("nextgen_vmware_esxi.storage.lun.kavg_read_ms"))
+        l_kavg_w = im(esx_m.get("nextgen_vmware_esxi.storage.lun.kavg_write_ms"))
+        l_gavg_r = im(esx_m.get("nextgen_vmware_esxi.storage.lun.gavg_read_ms"))
+        l_gavg_w = im(esx_m.get("nextgen_vmware_esxi.storage.lun.gavg_write_ms"))
+        l_riops = im(esx_m.get("nextgen_vmware_esxi.storage.lun.read_iops"))
+        l_wiops = im(esx_m.get("nextgen_vmware_esxi.storage.lun.write_iops"))
+        l_qd = im(esx_m.get("nextgen_vmware_esxi.storage.lun.queue_depth"))
+        l_pa = im(esx_m.get("nextgen_vmware_esxi.storage.lun.paths_active"))
+        l_pd = im(esx_m.get("nextgen_vmware_esxi.storage.lun.paths_dead"))
+        luns: List[Dict[str, Any]] = []
+        all_lids = sorted(
+            set().union(l_davg_r, l_davg_w, l_kavg_r, l_kavg_w, l_gavg_r, l_gavg_w, l_riops, l_wiops, l_qd, l_pa, l_pd)
+        )
+        for lid in all_lids:
+            luns.append(
+                {
+                    "lun_id": lid,
+                    "esxi_host": target,
+                    "cluster_id": cid,
+                    "davg_read_ms": float(l_davg_r.get(lid) or 0.0),
+                    "davg_write_ms": float(l_davg_w.get(lid) or 0.0),
+                    "kavg_read_ms": float(l_kavg_r.get(lid) or 0.0),
+                    "kavg_write_ms": float(l_kavg_w.get(lid) or 0.0),
+                    "gavg_read_ms": float(l_gavg_r.get(lid) or 0.0),
+                    "gavg_write_ms": float(l_gavg_w.get(lid) or 0.0),
+                    "read_iops": float(l_riops.get(lid) or 0.0),
+                    "write_iops": float(l_wiops.get(lid) or 0.0),
+                    "queue_depth": float(l_qd.get(lid) or 0.0),
+                    "paths_active": int(l_pa.get(lid) if l_pa.get(lid) is not None else 1),
+                    "paths_dead": int(l_pd.get(lid) or 0),
+                }
+            )
+
+        n_up = im(esx_m.get("nextgen_vmware_esxi.net.nic.link_up"))
+        n_spd = im(esx_m.get("nextgen_vmware_esxi.net.nic.link_speed_mbps"))
+        n_drx = im(esx_m.get("nextgen_vmware_esxi.net.nic.dropped_rx"))
+        n_dtx = im(esx_m.get("nextgen_vmware_esxi.net.nic.dropped_tx"))
+        nics: List[Dict[str, Any]] = []
+        for nid in sorted(set().union(n_up, n_spd, n_drx, n_dtx)):
+            nics.append(
+                {
+                    "nic": nid,
+                    "link_up": int(n_up.get(nid) if n_up.get(nid) is not None else 1),
+                    "link_speed_mbps": int(n_spd.get(nid) or 0),
+                    "dropped_rx": float(n_drx.get(nid) or 0.0),
+                    "dropped_tx": float(n_dtx.get(nid) or 0.0),
+                }
+            )
+
+        return vms, luns, nics
+
+    def _hydrate_esxi_metrics(
+        self,
+        esx_m: Mapping[str, Any],
+        target: str,
+        tags: Mapping[str, str],
+        raw: Dict[str, Any],
+        seen_host_ids: set[str],
+    ) -> None:
+        if esx_m.get("nextgen_vmware_esxi.esxi.responding") is None:
+            return
+        im = self._inst_map
+        vms, luns, nics = self._extract_esxi_entities(esx_m, target, tags)
+        raw["vms"].extend(vms)
+        raw["luns"].extend(luns)
+
+        # Roll up worst LUN/NIC/memory/pCPU/NUMA signals onto the matching or standalone host record
+        pcpu_map = im(esx_m.get("nextgen_vmware_esxi.host.pcpu.utilization_pct"))
+        numa_map = im(esx_m.get("nextgen_vmware_esxi.host.numa.local_mem_percent"))
+        mem_cap = float(esx_m.get("nextgen_vmware_esxi.host.memory.capacity_bytes") or 0.0)
+        mem_bal = float(esx_m.get("nextgen_vmware_esxi.host.memory.ballooned_bytes") or 0.0)
+        balloon_pct = round(mem_bal / mem_cap * 100.0, 2) if mem_cap > 0 else 0.0
+
+        active_luns = [l for l in luns if (l["read_iops"] + l["write_iops"]) >= 10.0]
+        apd_luns = [l for l in luns if l["paths_active"] == 0 and l["paths_dead"] > 0]
+        worst_gavg = max(
+            (max(l["gavg_read_ms"], l["gavg_write_ms"]) for l in active_luns),
+            default=None,
+        )
+        total_iops = sum(l["read_iops"] + l["write_iops"] for l in luns) if luns else None
+        net_drops = sum(n["dropped_rx"] + n["dropped_tx"] for n in nics)
+        uplink_down = any(n["link_up"] == 0 for n in nics)
+
+        is_responding = bool(esx_m.get("nextgen_vmware_esxi.esxi.responding"))
+        host_patch: Dict[str, Any] = {
+            "responding": 1 if is_responding else 0,
+            "esxi_responding": 1 if is_responding else 0,
+            "esxi_direct_available": is_responding,
+            "snapshot_age_sec": float(esx_m.get("nextgen_vmware_esxi.refresh.age") or 0.0),
+            "poll_consecutive_failures": int(esx_m.get("nextgen_vmware_esxi.poll.consecutive_failures") or 0),
+            "cpu_usage_pct": esx_m.get("nextgen_vmware_esxi.host.cpu.utilization_pct"),
+            "cpu_ready_pct": esx_m.get("nextgen_vmware_esxi.host.cpu.ready_pct"),
+            "mem_balloon_pct": balloon_pct,
+            "host_memory_state": esx_m.get("nextgen_vmware_esxi.host.memory.state"),
+            "storage_gavg_ms": worst_gavg,
+            "storage_total_iops": total_iops,
+            "paths_active": 0 if apd_luns else (min((l["paths_active"] for l in luns), default=1)),
+            "paths_dead": max((l["paths_dead"] for l in luns), default=0),
+            "active_uplink_down": uplink_down,
+            "net_drops_per_sec": net_drops,
+            "pcpu_utilization": [float(v) for _, v in sorted(pcpu_map.items())],
+            "numa_local_mem_pct": [float(v) for _, v in sorted(numa_map.items())],
+            "nics": nics,
+            "ssh_enabled": bool(esx_m.get("nextgen_vmware_esxi.posture.ssh_enabled")),
+            "lockdown_mode": bool(esx_m.get("nextgen_vmware_esxi.posture.lockdown_mode")),
+        }
+
+        existing = next(
+            (h for h in raw["hosts"] if str(h.get("esxi_host")).lower() == target.lower()),
+            None,
+        )
+        if existing is not None:
+            existing.update({k: v for k, v in host_patch.items() if v is not None})
+        else:
+            eid_key = f"direct::{target}"
+            if eid_key not in seen_host_ids:
+                seen_host_ids.add(eid_key)
+                standalone = {
+                    "entity_id": eid_key,
+                    "esxi_host": target,
+                    "cluster_id": tags.get("cluster_id", "standalone"),
+                    "vcenter_id": tags.get("vcenter_id", "direct"),
+                    "datastore_id": tags.get("datastore_id", ""),
+                    "nsx_tn_id": tags.get("nsx_tn_id", ""),
+                    "nsx_edge": tags.get("nsx_edge", ""),
+                    "uplink": tags.get("uplink", ""),
+                    "hardware_sku": tags.get("hardware_sku", "unknown"),
+                    "esxi_build": tags.get("esxi_build", ""),
+                    "site": tags.get("site", ""),
+                    "connection_state": "connected" if is_responding else "notResponding",
+                    "maintenance_mode": False,
+                }
+                standalone.update(host_patch)
+                raw["hosts"].append(standalone)
+
     def _poll_live_pmapi(self) -> Optional[Dict[str, Any]]:
         """Fetch live 429 (vCenter), 430 (NSX), and 428 (ESXi) metrics via BoundedPmapiPool."""
         now_ts = (int(time.time()) // 20) * 20
@@ -136,11 +495,9 @@ class VmwareTelemetryHub:
         if not targets:
             return raw
 
-        def _inst_map(val: Any) -> Dict[str, Any]:
-            return val if isinstance(val, dict) else {}
-
         seen_host_ids: set[str] = set()
         seen_cluster_ids: set[str] = set()
+        seen_ds_ids: set[str] = set()
         seen_edge_ids: set[str] = set()
 
         for target in targets:
@@ -151,161 +508,26 @@ class VmwareTelemetryHub:
             except (PermissionError, ValueError):
                 continue
 
-            # Domain 429 (vCenter)
             if role in ("", "vcenter", "vcsa"):
-                vc = client.fetch_metrics(VCENTER_METRICS)
-                if vc.get("nextgen_vmware_vcenter.api.responding") is not None:
-                    raw["vcenter_responding"] = int(vc["nextgen_vmware_vcenter.api.responding"] or 0)
-                    raw["vcenter_poll_latency_sec"] = float(vc.get("nextgen_vmware_vcenter.poll.latency_sec") or 0.0)
-                    raw["vcenter_snapshot_age_sec"] = float(vc.get("nextgen_vmware_vcenter.poll.snapshot_age_sec") or 0.0)
-                    raw["host_perf_shed"] = bool(vc.get("nextgen_vmware_vcenter.poll.host_perf_shed"))
-                    raw["cert_expiry_days"] = vc.get("nextgen_vmware_vcenter.posture.cert_expiry_days")
-                    raw["active_alarms_red"] = int(vc.get("nextgen_vmware_vcenter.posture.active_alarms_red") or 0)
-
-                    h_cpu = _inst_map(vc.get("nextgen_vmware_vcenter.host.cpu.usage_percent"))
-                    h_ready = _inst_map(vc.get("nextgen_vmware_vcenter.host.cpu.ready_pct"))
-                    h_costop = _inst_map(vc.get("nextgen_vmware_vcenter.host.cpu.costop_pct"))
-                    h_mem = _inst_map(vc.get("nextgen_vmware_vcenter.host.mem.usage_percent"))
-                    h_conn = _inst_map(vc.get("nextgen_vmware_vcenter.host.connection_state"))
-                    h_maint = _inst_map(vc.get("nextgen_vmware_vcenter.host.maintenance_mode"))
-                    h_sku = _inst_map(vc.get("nextgen_vmware_vcenter.host.hardware.sku"))
-                    h_build = _inst_map(vc.get("nextgen_vmware_vcenter.host.build"))
-                    h_cl = _inst_map(vc.get("nextgen_vmware_vcenter.host.cluster"))
-                    h_fdm = _inst_map(vc.get("nextgen_vmware_vcenter.host.ha_fdm_state"))
-                    vc_id = tags.get("vcenter_id") or target
-
-                    for h_inst in sorted(set(h_cpu.keys()) | set(h_conn.keys())):
-                        eid_key = f"{vc_id}::{h_inst}"
-                        if eid_key in seen_host_ids:
-                            continue
-                        seen_host_ids.add(eid_key)
-                        htags = self._pmapi_pool._allowlist.tags_for(h_inst)
-                        raw["hosts"].append(
-                            {
-                                "entity_id": eid_key,
-                                "esxi_host": h_inst,
-                                "cluster_id": str(h_cl.get(h_inst) or htags.get("cluster_id") or "default"),
-                                "vcenter_id": vc_id,
-                                "datastore_id": htags.get("datastore_id", ""),
-                                "nsx_tn_id": htags.get("nsx_tn_id", ""),
-                                "nsx_edge": htags.get("nsx_edge", ""),
-                                "uplink": htags.get("uplink", ""),
-                                "hardware_sku": str(h_sku.get(h_inst) or "unknown"),
-                                "esxi_build": str(h_build.get(h_inst) or ""),
-                                "site": htags.get("site") or tags.get("site", ""),
-                                "connection_state": str(h_conn.get(h_inst) or "connected"),
-                                "maintenance_mode": bool(h_maint.get(h_inst)),
-                                "esxi_responding": 1,
-                                "esxi_direct_available": self._pmapi_pool._allowlist.is_allowed(h_inst),
-                                "lockdown_mode": False,
-                                "ssh_enabled": False,
-                                "ha_fdm_state": int(h_fdm.get(h_inst) or 0),
-                                "snapshot_age_sec": raw["vcenter_snapshot_age_sec"],
-                                "poll_consecutive_failures": int(vc.get("nextgen_vmware_vcenter.poll.consecutive_failures") or 0),
-                                "host_perf_shed": raw["host_perf_shed"],
-                                "cpu_usage_pct": h_cpu.get(h_inst),
-                                "cpu_ready_pct": h_ready.get(h_inst),
-                                "cpu_costop_pct": h_costop.get(h_inst),
-                                "mem_usage_pct": h_mem.get(h_inst),
-                                "storage_gavg_ms": None,
-                                "storage_total_iops": None,
-                            }
-                        )
-
-                    cl_ha_en = _inst_map(vc.get("nextgen_vmware_vcenter.cluster.ha.enabled"))
-                    cl_def = _inst_map(vc.get("nextgen_vmware_vcenter.cluster.ha.failover_deficit"))
-                    cl_iso = _inst_map(vc.get("nextgen_vmware_vcenter.cluster.ha.isolated_hosts"))
-                    cl_hb = _inst_map(vc.get("nextgen_vmware_vcenter.cluster.ha.heartbeat_datastores"))
-                    cl_drs = _inst_map(vc.get("nextgen_vmware_vcenter.cluster.drs.score_pct"))
-                    cl_vmot = _inst_map(vc.get("nextgen_vmware_vcenter.cluster.drs.vmotion.active"))
-                    cl_vsan = _inst_map(vc.get("nextgen_vmware_vcenter.vsan.cluster.enabled"))
-                    cl_vsan_st = _inst_map(vc.get("nextgen_vmware_vcenter.vsan.cluster.health_status"))
-                    for cid in sorted(set(cl_ha_en.keys()) | set(cl_def.keys())):
-                        if cid in seen_cluster_ids:
-                            continue
-                        seen_cluster_ids.add(cid)
-                        raw["clusters"].append(
-                            {
-                                "cluster_id": cid,
-                                "vcenter_id": vc_id,
-                                "ha_enabled": bool(cl_ha_en.get(cid, 1)),
-                                "ha_failover_deficit": int(cl_def.get(cid) or 0),
-                                "ha_isolated_hosts": int(cl_iso.get(cid) or 0),
-                                "ha_heartbeat_datastores": int(cl_hb.get(cid) if cl_hb.get(cid) is not None else 2),
-                                "drs_enabled": True,
-                                "drs_score_pct": cl_drs.get(cid),
-                                "drs_active_vmotions": int(cl_vmot.get(cid) or 0),
-                                "vsan_enabled": bool(cl_vsan.get(cid)),
-                                "vsan_health_status": str(cl_vsan_st.get(cid) or "green"),
-                                "vsan_resync_objects": 0,
-                                "vsan_resync_eta_sec": 0,
-                                "vsan_congestion_max": 0,
-                            }
-                        )
-
-            # Domain 430 (NSX)
+                self._hydrate_vcenter_metrics(
+                    client.fetch_metrics(VCENTER_METRICS),
+                    target,
+                    tags,
+                    raw,
+                    seen_host_ids,
+                    seen_cluster_ids,
+                    seen_ds_ids,
+                )
             if role in ("", "nsx", "vcenter"):
-                nsx_m = client.fetch_metrics(NSX_METRICS)
-                if nsx_m.get("nextgen_vmware_nsx.api.responding") is not None:
-                    raw["nsx"]["control_plane_status"] = str(
-                        nsx_m.get("nextgen_vmware_nsx.cluster.control_plane.status_label") or "UP"
-                    )
-                    raw["nsx"]["bfd_tunnels_up"] = int(nsx_m.get("nextgen_vmware_nsx.fabric.bfd.tunnels_up") or 0)
-                    raw["nsx"]["bfd_tunnels_down"] = int(nsx_m.get("nextgen_vmware_nsx.fabric.bfd.tunnels_down") or 0)
-                    bgp_est = _inst_map(nsx_m.get("nextgen_vmware_nsx.routing.bgp.neighbor.established"))
-                    raw["nsx"]["bgp_peers_down"] = sum(1 for v in bgp_est.values() if int(v or 0) == 0)
-
-                    tn_fqdn = _inst_map(nsx_m.get("nextgen_vmware_nsx.transport_node.host_fqdn"))
-                    tn_ccid = _inst_map(nsx_m.get("nextgen_vmware_nsx.transport_node.compute_collection_id"))
-                    tn_st = _inst_map(nsx_m.get("nextgen_vmware_nsx.transport_node.status_label"))
-                    for tn_id in sorted(set(tn_st.keys()) | set(tn_fqdn.keys())):
-                        raw["nsx"]["transport_nodes"][tn_id] = {
-                            "host_fqdn": str(tn_fqdn.get(tn_id) or ""),
-                            "compute_collection_id": str(tn_ccid.get(tn_id) or ""),
-                            "status_label": str(tn_st.get(tn_id) or "UP"),
-                        }
-
-                    edge_max = _inst_map(nsx_m.get("nextgen_vmware_nsx.edge.node.datapath.cpu_max_core_pct"))
-                    edge_avg = _inst_map(nsx_m.get("nextgen_vmware_nsx.edge.node.datapath.cpu_avg_core_pct"))
-                    edge_mem = _inst_map(nsx_m.get("nextgen_vmware_nsx.edge.node.mem_used_pct"))
-                    for eid in sorted(edge_max.keys()):
-                        if eid in seen_edge_ids:
-                            continue
-                        seen_edge_ids.add(eid)
-                        raw["nsx"]["edges"].append(
-                            {
-                                "edge_id": eid,
-                                "cpu_max_core_pct": float(edge_max.get(eid) or 0.0),
-                                "cpu_avg_core_pct": float(edge_avg.get(eid) or 0.0),
-                                "mem_used_pct": float(edge_mem.get(eid) or 0.0),
-                            }
-                        )
-
-            # Domain 428 (Direct ESXi)
+                self._hydrate_nsx_metrics(client.fetch_metrics(NSX_METRICS), raw, seen_edge_ids)
             if role in ("", "esxi"):
-                esx_m = client.fetch_metrics(ESXI_METRICS)
-                if esx_m.get("nextgen_vmware_esxi.esxi.responding") is not None:
-                    vm_ready = _inst_map(esx_m.get("nextgen_vmware_esxi.vm.cpu.ready_pct"))
-                    vm_costop = _inst_map(esx_m.get("nextgen_vmware_esxi.vm.cpu.costop_pct"))
-                    vm_riops = _inst_map(esx_m.get("nextgen_vmware_esxi.vm.storage.read_iops"))
-                    vm_wiops = _inst_map(esx_m.get("nextgen_vmware_esxi.vm.storage.write_iops"))
-                    vm_snap = _inst_map(esx_m.get("nextgen_vmware_esxi.vm.snapshot.oldest_age_seconds"))
-                    vm_ds = _inst_map(esx_m.get("nextgen_vmware_esxi.vm.datastore"))
-                    for vid in sorted(vm_ready.keys()):
-                        raw["vms"].append(
-                            {
-                                "vm_id": vid,
-                                "vm_name": vid,
-                                "esxi_host": target,
-                                "cluster_id": tags.get("cluster_id", ""),
-                                "cpu_ready_pct": float(vm_ready.get(vid) or 0.0),
-                                "cpu_costop_pct": float(vm_costop.get(vid) or 0.0),
-                                "storage_read_iops": float(vm_riops.get(vid) or 0.0),
-                                "storage_write_iops": float(vm_wiops.get(vid) or 0.0),
-                                "snapshot_oldest_age_seconds": int(vm_snap.get(vid) or 0),
-                                "datastore": str(vm_ds.get(vid) or ""),
-                            }
-                        )
+                self._hydrate_esxi_metrics(
+                    client.fetch_metrics(ESXI_METRICS),
+                    target,
+                    tags,
+                    raw,
+                    seen_host_ids,
+                )
 
         return raw
 
@@ -684,7 +906,7 @@ class VmwareTelemetryHub:
             return dict(self._latest_posture_flat)
 
     def drilldown_host(self, host: str) -> Dict[str, Any]:
-        """On-demand per-VM drill-down; fails closed for Lockdown-Mode hosts without fabricating rows."""
+        """On-demand per-VM/LUN drill-down; fails closed for Lockdown-Mode hosts without fabricating rows."""
         with self._lock:
             raw = self._latest_raw or {}
             match = next(
@@ -699,6 +921,47 @@ class VmwareTelemetryHub:
                     "message": "Unavailable (ESXi direct polling disabled)",
                     "culprits": [],
                 }
+
+        # Live PMAPI on-demand 428 fetch when running without mock scenarios
+        if self._mock_source is None and self._pmapi_pool is not None:
+            if not self._pmapi_pool._allowlist.is_allowed(host):
+                return {
+                    "schema": "pmvmware.drilldown.v1",
+                    "host": host,
+                    "status": "unavailable_lockdown",
+                    "message": "Unavailable (ESXi direct polling disabled)",
+                    "culprits": [],
+                }
+            try:
+                client = self._pmapi_pool.acquire(host)
+            except (PermissionError, ValueError):
+                return {
+                    "schema": "pmvmware.drilldown.v1",
+                    "host": host,
+                    "status": "unavailable_lockdown",
+                    "message": "Unavailable (ESXi direct polling disabled)",
+                    "culprits": [],
+                }
+            esx_m = client.fetch_metrics(ESXI_METRICS)
+            if not esx_m.get("nextgen_vmware_esxi.esxi.responding"):
+                return {
+                    "schema": "pmvmware.drilldown.v1",
+                    "host": host,
+                    "status": "error",
+                    "message": "ESXi host unreachable or direct polling disabled",
+                    "culprits": [],
+                }
+            tags = self._pmapi_pool._allowlist.tags_for(host)
+            vms, luns, _ = self._extract_esxi_entities(esx_m, host, tags)
+            culprits = rank_top_k_culprits({"vms": vms, "luns": luns}, k=25)
+            return {
+                "schema": "pmvmware.drilldown.v1",
+                "host": host,
+                "status": "ok",
+                "message": None,
+                "culprits": culprits,
+            }
+
         items = self._culprit_store.latest("esx", k=25, parent_host=host)
         return {
             "schema": "pmvmware.drilldown.v1",

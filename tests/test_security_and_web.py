@@ -141,6 +141,75 @@ class TestSecurityAndWeb(unittest.TestCase):
         finally:
             hub.stop()
 
+    def test_live_standalone_esxi_and_ondemand_drilldown(self) -> None:
+        class _EsxiClient:
+            def __init__(self, hostspec: str) -> None:
+                self.hostspec = hostspec
+
+            def fetch_metrics(self, names):
+                data = {n: None for n in names}
+                if self.hostspec in ("esxi-locked.prod.local", "esxi-cold-down.prod.local"):
+                    data["nextgen_vmware_esxi.esxi.responding"] = 0
+                    return data
+                data["nextgen_vmware_esxi.esxi.responding"] = 1
+                data["nextgen_vmware_esxi.refresh.age"] = 5.0
+                data["nextgen_vmware_esxi.host.cpu.utilization_pct"] = 62.0
+                data["nextgen_vmware_esxi.host.cpu.ready_pct"] = 14.5
+                data["nextgen_vmware_esxi.host.pcpu.utilization_pct"] = {"0": 80.0, "1": 44.0}
+                data["nextgen_vmware_esxi.host.numa.local_mem_percent"] = {"node0": 98.0}
+                data["nextgen_vmware_esxi.vm.cpu.ready_pct"] = {"vm-hot": 14.5}
+                data["nextgen_vmware_esxi.vm.cpu.costop_pct"] = {"vm-hot": 3.5}
+                data["nextgen_vmware_esxi.storage.lun.gavg_read_ms"] = {"naa.6001": 6.0}
+                data["nextgen_vmware_esxi.storage.lun.read_iops"] = {"naa.6001": 120.0}
+                data["nextgen_vmware_esxi.storage.lun.paths_active"] = {"naa.6001": 4}
+                data["nextgen_vmware_esxi.net.nic.link_up"] = {"vmnic0": 1}
+                data["nextgen_vmware_esxi.net.nic.link_speed_mbps"] = {"vmnic0": 25000}
+                return data
+
+            def close(self):
+                pass
+
+        al = VmwareTargetAllowlist(
+            ["esxi-ok.prod.local", "esxi-locked.prod.local", "esxi-cold-down.prod.local"],
+            target_tags={
+                "esxi-ok.prod.local": {"role": "esxi"},
+                "esxi-locked.prod.local": {"role": "esxi"},
+                "esxi-cold-down.prod.local": {"role": "vcenter"},
+            },
+        )
+        pool = BoundedPmapiPool(al, client_factory=lambda hs: _EsxiClient(hs))  # type: ignore[arg-type]
+        hub = VmwareTelemetryHub(mock_source=None, pmapi_pool=pool)
+        try:
+            hub.poll_once()
+            esx = hub.get_esx_snapshot(host="esxi-ok.prod.local")
+            self.assertEqual(esx["slo"]["verdict"], "IMPAIRED")
+            self.assertEqual(esx["pcpu_skew"], [80.0, 44.0])
+            self.assertEqual(esx["luns"][0]["lun_id"], "naa.6001")
+
+            dd_ok = hub.drilldown_host("esxi-ok.prod.local")
+            self.assertEqual(dd_ok["status"], "ok")
+            self.assertEqual(dd_ok["culprits"][0]["entity_id"], "vm-hot")
+
+            dd_lock = hub.drilldown_host("esxi-locked.prod.local")
+            self.assertEqual(dd_lock["status"], "unavailable_lockdown")
+            self.assertEqual(dd_lock["culprits"], [])
+
+            # Non-responding standalone host must classify as not_responding (never reporting)
+            fleet = hub.get_fleet_summary()
+            self.assertEqual(fleet["dark_hosts"]["reporting"], 1)
+            self.assertEqual(fleet["dark_hosts"]["not_responding"], 1)
+
+            # Unlisted host fails closed inside drilldown_host even without HTTP layer
+            dd_unlisted = hub.drilldown_host("169.254.169.254")
+            self.assertEqual(dd_unlisted["status"], "unavailable_lockdown")
+
+            # Cold allowlisted host whose on-demand 428 fetch reports responding=0 returns status="error"
+            dd_cold_err = hub.drilldown_host("esxi-cold-down.prod.local")
+            self.assertEqual(dd_cold_err["status"], "error")
+            self.assertEqual(dd_cold_err["culprits"], [])
+        finally:
+            hub.stop()
+
     def test_plane_a_openmetrics_low_cardinality(self) -> None:
         status, _, body = self._get("/metrics")
         self.assertEqual(status, 200)
