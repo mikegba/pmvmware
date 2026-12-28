@@ -103,7 +103,11 @@ Security invariants enforced on archive replay:
 
 Set `PMVMWARE_WALLBOARD=1` (or pass `--wallboard`) to redact hostnames, VM names, datastores, NSX edge IDs, and KEV-host mappings from all responses (including `/metrics`). Set `PMVMWARE_RBAC_TOKEN` to require a constant-time bearer token (`Authorization: Bearer <token>`) to view unredacted identifiers.
 
-## 7. Service Wrappers
+## 7. Service Wrappers & Autostart Scripts
 
 *   **Linux (`systemd`):** [packaging/pmvmware.service](./packaging/pmvmware.service)
-*   **Windows (PowerShell):** [packaging/run-pmvmware.ps1](./packaging/run-pmvmware.ps1)
+*   **Windows (On-Demand & Task Scheduler Autostart):** [deploy/windows/README.md](./deploy/windows/README.md)
+    *   `.\deploy\windows\Start-Pmvmware.ps1` — manual on-demand start (Simulated mode `:44323` + `:8783` by default; pass `-Live` for real `pmproxy` on `:44322`).
+    *   `.\deploy\windows\Stop-Pmvmware.ps1` / `.\deploy\windows\Get-PmvmwareStatus.ps1` — stop and live health check.
+    *   `.\deploy\windows\Register-PmvmwareTask.ps1` — autostart at user login (non-admin default) or at system reboot (`-AtStartup`, elevated Administrator PowerShell); `-Unregister` to remove.
+*   **Windows (Single-Process Foreground Runner):** [packaging/run-pmvmware.ps1](./packaging/run-pmvmware.ps1)
